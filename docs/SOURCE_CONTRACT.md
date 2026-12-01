@@ -1,9 +1,13 @@
 # Source Contract
 ## Raw bytes, decoded text, derived views, spans, and identity
 
-**Status:** Draft v0.1 for line-by-line review  
+**Status:** Draft v0.2 — partially implemented; not yet frozen  
 **Applies to:** Milestone 0 — Source Integrity  
-**Rule:** No executable code is written until this contract is reviewed. Every invariant below gets a failing-capable test.
+**Rule:** No implementation is accepted or frozen until this contract is reviewed. Experimental code may exist, but its status and known gaps must be recorded. Every invariant below gets a failing-capable test.
+
+### Implementation snapshot
+
+The repository currently contains an experimental `nie-domain` crate implementing raw/decoded source handling, coordinate-space spans, content hashing, and derived-to-decoded offset mapping. Scanner, parser, identity matching, SQLite storage, and blob-store integration are not yet implemented. The presence of code or tests does not by itself mean that the corresponding contract items have been fully verified or accepted.
 
 ---
 
@@ -93,7 +97,7 @@ Segment {
 }
 ```
 
-- **Exact:** the derived text is byte-identical to the mapped decoded text.
+- **Exact:** the derived text is byte-identical to the mapped decoded text. This must be verified against the actual derived and source text; equal byte lengths alone are insufficient. An `Exact` segment maps to exactly one contiguous decoded range. A mapping assembled from multiple decoded ranges is not `Exact`, even if the concatenated byte count matches.
 - **Collapsed:** several decoded code points became fewer derived ones (Arabic Yeh/Kaf unification, digit mapping, NFC/NFKC, whitespace collapsing). The mapped decoded range covers *all* contributing source.
 - **Synthetic:** derived text with no source counterpart (a separator inserted between blocks). It maps to an empty decoded range at the insertion position and can never be cited as evidence.
 
@@ -104,7 +108,7 @@ Rules:
 - **M3.** A derived span that touches only `Synthetic` segments has no source mapping and cannot become evidence.
 - **M4.** Normalization policy is versioned (`normalizer_version`). A policy change produces a new derived view, not a mutation of an old one.
 - **M5.** The ZWNJ policy is explicit and recorded in the view's configuration. "Delete all ZWNJ" is not an acceptable default.
-- **M6.** Evidence is always stored as a `Raw` span. If it originated in a derived view, the mapped covering range is what is stored, and the view id plus fidelity are recorded in provenance.
+- **M6.** Evidence is always stored in `Raw` coordinates. Under the current contract, if a derived span maps to multiple disjoint source ranges, the covering hull is stored and the view id plus fidelity are recorded in provenance. This is a conservative display/context range, not a claim that every byte inside the hull contributed to the derived text. The possibility of storing an exact set of disjoint Raw spans instead is an open design review item; it must be resolved together with E1 and E2 before evidence schema is frozen.
 
 ## 5. Identity
 
@@ -129,18 +133,19 @@ Three things are kept strictly separate.
 
 ### 5.3 Document identity across scans
 
-Matching proceeds in this order within one scan, and stops at the first rule that applies:
+The accepted identity procedure is defined by [DEC-001](decisions/DEC-001.md) and [DEC-002](decisions/DEC-002.md). The consolidated rules are:
 
-1. **Same path, a known live document** → same document. If bytes differ → new revision. If bytes are equal → no change.
-2. **Path not seen before, `content_hash` equals that of exactly one document whose path has disappeared in this scan** → **rename**. Same `DocumentId`, `Path` updated.
-3. **Path not seen before, the hash matches more than one candidate, or none** → **new document**.
-4. **Path of a tombstoned (previously deleted) document reappears** → the tombstoned document is reactivated, with the content outcome decided as in rule 1.
-5. **Path and content both changed at once** → rule 3: new document, with a `RenameHypothesis` record for human review.
+1. **Same path as a live document observed in the previous scan** → same `DocumentId`. Different bytes create a new revision; equal bytes create no new revision.
+2. **New path whose raw content hash matches exactly one document that disappeared in the same scan** → rename; retain the `DocumentId` and update its path.
+3. **Every other new path** → new `DocumentId`. A continuity hypothesis may be recorded, but it does not change identity.
+4. **A tombstone is terminal for automatic identity matching.** Reappearance at the same path, even with identical bytes, creates a new `DocumentId` and may create a `ContinuityHypothesis`. A human judgement may link the IDs; it never merges them.
+5. **A path and content change observed together** always creates a new document. A `move_and_edit` hypothesis is emitted only if a similarity measure is configured; Milestone 0 configures none.
 
-- **I6.** The policy is conservative by design: an unnecessary split is repairable by review, while an unnecessary merge corrupts evidence. The engine never merges two documents on its own.
-- **I7.** Path alone never defines identity. Hash alone never defines identity when ambiguous.
-- **I8.** Deletion is a tombstone (`is_deleted = true`). Revisions, blocks, and evidence for a deleted document are retained.
+- **I6.** An unnecessary split is repairable by review; an unnecessary merge can corrupt evidence. The engine never merges two `DocumentId`s automatically.
+- **I7.** A path match never bridges an observed absence. A hash match alone never establishes identity when the match is ambiguous or spans a tombstone.
+- **I8.** Deletion creates a terminal tombstone for automatic processing. Revisions, blocks, evidence, and hypotheses are retained. Only an explicit human judgement may record continuity from a tombstoned document; the IDs remain distinct.
 - **I9.** Writing an identifier into the source file (such as `nie_id` in frontmatter) is a non-goal, since the vault is read-only.
+- **I10.** Automatic identity continuity is allowed only through uninterrupted presence at the same path or a unique-hash rename detected within the same scan. Every other continuity is represented as a hypothesis and requires human judgement; accepting it links IDs without merging them.
 
 ## 6. Parsed blocks
 
@@ -205,15 +210,21 @@ Every row below must map to at least one test that fails when the invariant is b
 | D6 | NUL bytes flagged | `nul_bytes_mark_binary_suspect` | `nul_inside` |
 | M1 | Offset map covers its view, no overlap | `offsetmap_is_total_and_sorted` | property test |
 | M2 | Derived→Decoded returns covering ranges | `collapsed_mapping_covers_all_sources` | `arabic_yeh_kaf`, `digits_mixed` |
+| M2/Exact | Exact mappings are content-verified and single-range | `exact_mapping_rejects_content_mismatch_and_multiple_ranges` | ASCII, Persian, discontiguous-source fixture |
 | M3/E4 | Synthetic text is never evidence | `synthetic_span_cannot_be_evidence` | — |
 | M5 | ZWNJ policy explicit and recorded | `zwnj_policy_recorded_in_view_config` | `zwnj_names` |
 | I1/I2 | Hash is over raw bytes | `hash_changes_on_crlf_only_change` | `crlf`, `lf` |
 | I4 | Revert reuses the existing revision | `revert_reactivates_existing_revision` | scan-sequence fixture |
 | I5 | Observations are logged, not duplicated revisions | `repeated_scans_log_observations_only` | — |
-| I6/rule 2 | Unique-hash disappearance + appearance = rename | `unique_hash_move_is_rename` | scan-sequence fixture |
-| I6/rule 3 | Ambiguous hash is not a rename | `duplicate_content_is_not_rename` | `duplicate_files` |
-| I6/rule 5 | Path and content change together = new document + hypothesis | `move_and_edit_creates_new_document` | scan-sequence fixture |
-| I8 | Deletion is a tombstone, data retained | `delete_keeps_revisions_and_evidence` | scan-sequence fixture |
+| I6/I10 | Unique-hash disappearance + appearance within one scan = rename | `unique_hash_move_is_rename` | scan-sequence fixture |
+| I6/I7/I10 | Ambiguous hash is not a rename | `duplicate_content_is_not_rename` | `duplicate_files` |
+| I7/I8/I10 | Reappearing path never automatically revives a tombstone | `path_reappearance_does_not_revive_tombstone` | scan-sequence fixture |
+| I8/I10 | Same bytes at a tombstoned path create a new document plus hypothesis | `reappearance_same_bytes_makes_revival_hypothesis_not_revival` | scan-sequence fixture |
+| I8/I10 | Different bytes at a tombstoned path create a new document plus path-reuse hypothesis | `reappearance_different_bytes_makes_new_document_and_path_reuse_hypothesis` | scan-sequence fixture |
+| I8/I10 | A tombstone is terminal without human judgement | `tombstone_is_terminal_without_judgement` | scan-sequence fixture |
+| I8/I10 | Accepted continuity links IDs without merging them | `accepted_continuity_links_ids_without_merging` | scan-sequence fixture |
+| I8/I10 | Rejected continuity does not resurface | `rejected_continuity_does_not_resurface` | scan-sequence fixture |
+| I6/I10 | Path and content change together = new document; hypothesis only when configured | `move_and_edit_creates_new_document` | scan-sequence fixture |
 | B2 | Blocks plus `Unparsed` cover every byte | `blocks_cover_whole_file` | all fixtures, property test |
 | B3 | Child inside parent, siblings disjoint | `block_tree_is_well_formed` | property test |
 | B4 | Malformed input yields diagnostics, no loss | `broken_frontmatter_is_unparsed_with_diagnostic` | `broken_frontmatter`, `unterminated_fence` |
@@ -258,10 +269,12 @@ These are the choices made in this draft that deserve explicit approval or chang
 3. **No line-ending normalization below Derived Views** (D4).
 4. **BLAKE3 over raw bytes** (I1).
 5. **Revisions deduplicated per document by hash**, history in observations (I4, I5).
-6. **Tombstoned document reactivates by path** (identity rule 4).
-7. **Path and content both changed → new document plus hypothesis** (identity rule 5).
+6. **Tombstoned document identity is never automatically reactivated** — resolved by DEC-001.
+7. **Path and content both changed → new document; hypothesis only when similarity is configured** — resolved by DEC-002.
 8. **Raw bytes stored in NIE's own blob store** for exact reconstruction (R3). This costs disk space (roughly the vault's size per distinct revision) and buys independence from the vault.
 9. **No grapheme-alignment guarantee** (S5).
 10. **Three library crates plus a CLI binary** (§10).
 11. **Maximum file size** for Milestone 0 is not decided here. A limit is needed before the first scan of a real vault.
 12. **Concepts complete, schema staged:** §12 fixes the conceptual boundaries now, and database tables for them arrive with the milestone that needs them.
+
+Resolved by the append-only decision log: items **6** and **7**. The contract text above is the consolidated current wording; DEC-001 and DEC-002 remain the authoritative decision records.
