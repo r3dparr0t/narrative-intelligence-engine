@@ -1,4 +1,4 @@
-<<<<<<< HEAD
+
 # narrative-intelligence-engine
 =======
 # Narrative Intelligence Engine (NIE)
@@ -26,4 +26,3 @@ cargo test
 crates/nie-domain/   ids, hash, RawSource/DecodedSource, spans, OffsetMap (no I/O)
 docs/                design documents and the decision log
 ```
->>>>>>> 3ff2404 (nie-domain: source integrity core (milestone 0, step A))
