@@ -295,3 +295,5 @@ These are the choices made in this draft that deserve explicit approval or chang
 17. **Open: where normalization lives.** ARCHITECTURE assigns it to `nie-ingest`; this contract treats its outputs as derived views over `nie-domain` types. A separate crate may be justified once normalization exists.
 
 Resolved by the append-only decision log: items **6** and **7** (DEC-001, DEC-002), **11** (DEC-005), **13** and **14** (DEC-003, DEC-004). The contract text above is the consolidated current wording; the DEC files remain the authoritative decision records.
+
+12. **Concepts complete, schema staged:** ... Story is defined in DEC-006 and follows the same staged approach.

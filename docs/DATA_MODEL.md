@@ -394,3 +394,8 @@ A graph edge should expose:
 - whether it is contested.
 
 The graph UI must allow hiding inferred edges, showing only explicit links, or isolating user-confirmed relations. Graph layout must never imply certainty that the underlying data does not possess.
+
+## 11. Story
+
+Story is a first-class identity with stable `StoryId`, multi-role memberships,
+and human-judgement-only merge and split. See DEC-006 for the full model.
