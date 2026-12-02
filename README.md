@@ -4,7 +4,7 @@ Local-first Rust engine that reads a Markdown/Obsidian vault and builds an evide
 
 ## Status
 
-Milestone 0 (Source Integrity), step A: `nie-domain` is implemented and tested.
+Milestone 0 (Source Integrity), step A: `nie-domain` is implemented and tested (37 tests): raw/decoded source, coordinate-space spans, content-verified offset maps bound to their source, evidence fragments.
 Not yet built: `nie-ingest` (scan, parse, identity), `nie-storage` (SQLite, blob store), `nie-cli`.
 
 ## Requirements

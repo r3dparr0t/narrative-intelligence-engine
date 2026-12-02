@@ -1,0 +1,284 @@
+From fd344874e5cb67b22f41feaf22aa66801fb0971a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 2 Dec 2026 01:06:10 +0000
+Subject: [PATCH 2/4] docs: contract v0.3, DEC-003, DEC-004, review resolution
+ table
+
+---
+ docs/SOURCE_CONTRACT.md                      | 114 +++++++++++--------
+ docs/decisions/DEC-003.md                    |  25 ++++
+ docs/decisions/DEC-004.md                    |  23 ++++
+ docs/reviews/DOMAIN_IMPLEMENTATION_REVIEW.md |  18 ++-
+ 4 files changed, 129 insertions(+), 51 deletions(-)
+ create mode 100644 docs/decisions/DEC-003.md
+ create mode 100644 docs/decisions/DEC-004.md
+
+diff --git a/docs/SOURCE_CONTRACT.md b/docs/SOURCE_CONTRACT.md
+index 7e0e45e..e79bcb2 100644
+--- a/docs/SOURCE_CONTRACT.md
++++ b/docs/SOURCE_CONTRACT.md
+@@ -1,13 +1,15 @@
+ # Source Contract
+ ## Raw bytes, decoded text, derived views, spans, and identity
+ 
+-**Status:** Draft v0.2 — partially implemented; not yet frozen  
++**Status:** Draft v0.3 — partially implemented; not yet frozen  
+ **Applies to:** Milestone 0 — Source Integrity  
+ **Rule:** No implementation is accepted or frozen until this contract is reviewed. Experimental code may exist, but its status and known gaps must be recorded. Every invariant below gets a failing-capable test.
+ 
+ ### Implementation snapshot
+ 
+-The repository currently contains an experimental `nie-domain` crate implementing raw/decoded source handling, coordinate-space spans, content hashing, and derived-to-decoded offset mapping. Scanner, parser, identity matching, SQLite storage, and blob-store integration are not yet implemented. The presence of code or tests does not by itself mean that the corresponding contract items have been fully verified or accepted.
++The repository contains an experimental `nie-domain` crate implementing raw/decoded source handling, coordinate-space spans, content hashing, content-verified derived-to-decoded offset mapping bound to its source, and evidence fragments. Scanner, parser, identity matching, SQLite storage, and blob-store integration are not yet implemented. The §11 register marks each test **✅ implemented** or **⏳ planned**; the presence of code or tests does not by itself mean the corresponding contract item has been verified or accepted.
++
++Changes since v0.2: Exact segments are content-verified and single-range (M2, DEC-004); offset maps and mapped results are bound to their source and derived spans carry the identity of the map that minted them (M7, DEC-004); evidence is an ordered set of exact raw fragments plus a display hull (M6, E1, E2, E4, DEC-003); the test register distinguishes implemented from planned tests.
+ 
+ ---
+ 
+@@ -92,12 +94,12 @@ An **OffsetMap** is an ordered list of segments:
+ ```text
+ Segment {
+     derived: Range<u64>,            // range in the derived text
+-    decoded: Vec<Range<u64>>,       // one or more ranges in Decoded Source
++    decoded: Vec<Range<u64>>,       // Exact: exactly one range; Collapsed: one or more; Synthetic: one empty position
+     fidelity: Exact | Collapsed | Synthetic,
+ }
+ ```
+ 
+-- **Exact:** the derived text is byte-identical to the mapped decoded text. This must be verified against the actual derived and source text; equal byte lengths alone are insufficient. An `Exact` segment maps to exactly one contiguous decoded range. A mapping assembled from multiple decoded ranges is not `Exact`, even if the concatenated byte count matches.
++- **Exact:** the derived text is byte-identical to **one contiguous** range of decoded text. `OffsetMap::build` receives the complete derived text and verifies this byte for byte; equal lengths are not enough. An `Exact` segment with zero or several decoded ranges is rejected. Text assembled from discontiguous source ranges is expressed as several adjacent `Exact` segments, never as one.
+ - **Collapsed:** several decoded code points became fewer derived ones (Arabic Yeh/Kaf unification, digit mapping, NFC/NFKC, whitespace collapsing). The mapped decoded range covers *all* contributing source.
+ - **Synthetic:** derived text with no source counterpart (a separator inserted between blocks). It maps to an empty decoded range at the insertion position and can never be cited as evidence.
+ 
+@@ -108,7 +110,8 @@ Rules:
+ - **M3.** A derived span that touches only `Synthetic` segments has no source mapping and cannot become evidence.
+ - **M4.** Normalization policy is versioned (`normalizer_version`). A policy change produces a new derived view, not a mutation of an old one.
+ - **M5.** The ZWNJ policy is explicit and recorded in the view's configuration. "Delete all ZWNJ" is not an acceptable default.
+-- **M6.** Evidence is always stored in `Raw` coordinates. Under the current contract, if a derived span maps to multiple disjoint source ranges, the covering hull is stored and the view id plus fidelity are recorded in provenance. This is a conservative display/context range, not a claim that every byte inside the hull contributed to the derived text. The possibility of storing an exact set of disjoint Raw spans instead is an open design review item; it must be resolved together with E1 and E2 before evidence schema is frozen.
++- **M6.** Evidence is always stored in `Raw` coordinates, as an ordered set of **exact fragments** (see §7). When a derived span maps to several disjoint source ranges, each range becomes one fragment, and the fidelity and view id are recorded in provenance. The covering hull is kept only as a display and context range and is never evidence by itself (DEC-003).
++- **M7.** An offset map is bound to the decoded source it was built against and cannot outlive it. A derived span remembers the map that minted it; a span from another map is rejected even when its offsets fit. A mapped result stays bound to the same source, so it cannot be converted using a different one (DEC-004).
+ 
+ ## 5. Identity
+ 
+@@ -158,10 +161,10 @@ The accepted identity procedure is defined by [DEC-001](decisions/DEC-001.md) an
+ 
+ ## 7. Evidence
+ 
+-- **E1.** Evidence stores `(revision_id, RawSpan, role)`. `role` is one of `support`, `counterevidence`, `context`, `source_link`.
+-- **E2.** An optional cached excerpt must equal the decoded text of that raw span exactly. `verify_evidence(evidence)` re-reads from the stored revision and fails on any difference.
++- **E1.** Evidence stores `(revision_id, fragments, role)`. `fragments` is a non-empty ordered list of `RawSpan`s: sorted, disjoint, non-empty, and **not touching** (touching fragments are merged, so the representation is canonical). Each fragment is a valid raw span of that revision (S4) and lies after the preamble. `role` is one of `support`, `counterevidence`, `context`, `source_link`. The `hull` (first fragment start to last fragment end) is derived data for display and never replaces the fragments.
++- **E2.** An optional cached excerpt is stored **per fragment** and must equal the decoded text of that fragment exactly. `verify_evidence(evidence)` re-reads every fragment from the stored revision and fails on any difference. The hull text is display-only and is not an excerpt.
+ - **E3.** Evidence never refers to a path or a document without a revision.
+-- **E4.** Evidence from a derived view is rejected unless it maps to at least one non-`Synthetic` segment (M3).
++- **E4.** Evidence from a derived view is rejected unless it maps to at least one non-`Synthetic` segment (M3). Its fidelity is the weakest fidelity among the segments it touched.
+ 
+ ## 8. Read-only guarantee and storage of raw content
+ 
+@@ -186,7 +189,7 @@ nie-cli      ->  nie-domain, nie-ingest, nie-storage     (composition root)
+ 
+ | Crate | Owns | Must not |
+ |---|---|---|
+-| `nie-domain` | IDs, `RawSpan`/`DecodedSpan`/`DerivedSpan`, `OffsetMap`, revision and block types, invariant-checking constructors | do I/O, touch SQLite, depend on any other NIE crate, depend on an async runtime |
++| `nie-domain` | IDs, `RawSpan`/`DecodedSpan`/`DerivedSpan`, `RawSource`/`DecodedSource`, `OffsetMap`, `EvidenceFragments`, revision and block types, invariant-checking constructors | do I/O, touch SQLite, depend on any other NIE crate, depend on an async runtime |
+ | `nie-ingest` | scanning, decoding, parsing, identity matching | depend on `nie-storage`, depend on SQLite, write to disk |
+ | `nie-storage` | SQLite schema, migrations, repositories, blob store | interpret text, parse Markdown, decide identity |
+ | `nie-cli` | wiring, commands, configuration | contain domain logic |
+@@ -199,46 +202,52 @@ nie-cli      ->  nie-domain, nie-ingest, nie-storage     (composition root)
+ 
+ Every row below must map to at least one test that fails when the invariant is broken. A test name here is a commitment, not a suggestion.
+ 
+-| ID | Invariant | Test (name) | Required fixtures |
+-|---|---|---|---|
+-| S1 | Spans are half-open, `start <= end` | `span_rejects_reversed_bounds` | — |
+-| S3 | Spaces do not convert implicitly | compile-fail test (`trybuild`) | — |
+-| S4 | Evidence spans lie on UTF-8 boundaries | `raw_span_rejects_mid_codepoint` | `persian_basic`, `emoji` |
+-| D1 | Invalid UTF-8 is never repaired | `invalid_utf8_is_undecodable_not_lossy` | `invalid_utf8` |
+-| D2/D3 | BOM recorded, Decoded = Raw − BOM | `bom_shifts_decoded_offsets_exactly` | `bom_utf8` |
+-| D4 | CRLF/LF/CR preserved | `line_endings_survive_roundtrip` | `crlf`, `lf`, `mixed_eol`, `lone_cr` |
+-| D6 | NUL bytes flagged | `nul_bytes_mark_binary_suspect` | `nul_inside` |
+-| M1 | Offset map covers its view, no overlap | `offsetmap_is_total_and_sorted` | property test |
+-| M2 | Derived→Decoded returns covering ranges | `collapsed_mapping_covers_all_sources` | `arabic_yeh_kaf`, `digits_mixed` |
+-| M2/Exact | Exact mappings are content-verified and single-range | `exact_mapping_rejects_content_mismatch_and_multiple_ranges` | ASCII, Persian, discontiguous-source fixture |
+-| M3/E4 | Synthetic text is never evidence | `synthetic_span_cannot_be_evidence` | — |
+-| M5 | ZWNJ policy explicit and recorded | `zwnj_policy_recorded_in_view_config` | `zwnj_names` |
+-| I1/I2 | Hash is over raw bytes | `hash_changes_on_crlf_only_change` | `crlf`, `lf` |
+-| I4 | Revert reuses the existing revision | `revert_reactivates_existing_revision` | scan-sequence fixture |
+-| I5 | Observations are logged, not duplicated revisions | `repeated_scans_log_observations_only` | — |
+-| I6/I10 | Unique-hash disappearance + appearance within one scan = rename | `unique_hash_move_is_rename` | scan-sequence fixture |
+-| I6/I7/I10 | Ambiguous hash is not a rename | `duplicate_content_is_not_rename` | `duplicate_files` |
+-| I7/I8/I10 | Reappearing path never automatically revives a tombstone | `path_reappearance_does_not_revive_tombstone` | scan-sequence fixture |
+-| I8/I10 | Same bytes at a tombstoned path create a new document plus hypothesis | `reappearance_same_bytes_makes_revival_hypothesis_not_revival` | scan-sequence fixture |
+-| I8/I10 | Different bytes at a tombstoned path create a new document plus path-reuse hypothesis | `reappearance_different_bytes_makes_new_document_and_path_reuse_hypothesis` | scan-sequence fixture |
+-| I8/I10 | A tombstone is terminal without human judgement | `tombstone_is_terminal_without_judgement` | scan-sequence fixture |
+-| I8/I10 | Accepted continuity links IDs without merging them | `accepted_continuity_links_ids_without_merging` | scan-sequence fixture |
+-| I8/I10 | Rejected continuity does not resurface | `rejected_continuity_does_not_resurface` | scan-sequence fixture |
+-| I6/I10 | Path and content change together = new document; hypothesis only when configured | `move_and_edit_creates_new_document` | scan-sequence fixture |
+-| B2 | Blocks plus `Unparsed` cover every byte | `blocks_cover_whole_file` | all fixtures, property test |
+-| B3 | Child inside parent, siblings disjoint | `block_tree_is_well_formed` | property test |
+-| B4 | Malformed input yields diagnostics, no loss | `broken_frontmatter_is_unparsed_with_diagnostic` | `broken_frontmatter`, `unterminated_fence` |
+-| B5 | Obsidian syntax inside code is ignored | `wikilink_in_code_block_not_a_link` | `wikilink_in_code` |
+-| B6 | Parser is deterministic | `parse_twice_identical` | all fixtures |
+-| E2 | Cached excerpt equals source | `evidence_excerpt_verifies_against_blob` | `persian_basic`, `emoji` |
+-| R1 | Vault is never modified | `scan_leaves_vault_bytes_and_mtimes_unchanged` | read-only fixture directory |
+-| R2 | Database inside a vault root is refused | `db_path_inside_vault_is_rejected` | — |
+-| R3 | Reconstruction works after source deletion | `reconstruct_after_source_deleted` | scan-sequence fixture |
+-| P1 | Unchanged rescan is a no-op | `rescan_unchanged_creates_nothing` | — |
+-| P2 | Clean rebuild is content-identical | `clean_scan_is_reproducible` | all fixtures |
+-| P3 | Interrupted scan leaves consistent state | `interrupted_scan_is_atomic_per_revision` | fault-injection |
+-| C1 | Crate edges are enforced | `forbidden_dependency_edges_fail_build` | `cargo metadata` |
+-| C3 | Domain constructors reject invalid values | `domain_types_cannot_be_built_invalid` | — |
++| ID | Invariant | Test (name) | Required fixtures | Status |
++|---|---|---|---|---|
++| S1 | Spans are half-open, `start <= end` | `span_rejects_reversed_bounds` | — | ✅ |
++| S3 | Spaces do not convert implicitly | `compile_fail` doctests on `Span` and `OffsetMap` | — | ✅ |
++| S4 | Evidence spans lie on UTF-8 boundaries | `raw_span_rejects_mid_codepoint` | `persian_basic`, `emoji` | ✅ |
++| D1 | Invalid UTF-8 is never repaired | `invalid_utf8_is_undecodable_not_lossy` | `invalid_utf8` | ✅ |
++| D2/D3 | BOM recorded, Decoded = Raw − BOM | `bom_shifts_decoded_offsets_exactly` | `bom_utf8` | ✅ |
++| D4 | CRLF/LF/CR preserved | `line_endings_survive_roundtrip` | `crlf`, `lf`, `mixed_eol`, `lone_cr` | ✅ |
++| D6 | NUL bytes flagged | `nul_bytes_mark_binary_suspect` | `nul_inside` | ✅ |
++| M1 | Offset map covers its view, no overlap | `offsetmap_is_total_and_sorted` | property test | ✅ |
++| M2 | Derived→Decoded returns covering ranges | `collapsed_mapping_covers_all_sources` | `arabic_yeh_kaf`, `digits_mixed` | ✅ |
++| M2/Exact | Exact mappings are content-verified and single-range | `exact_mapping_rejects_content_mismatch_and_multiple_ranges` | ASCII, Persian, discontiguous-source fixture | ✅ |
++| M3/E4 | Synthetic text is never evidence | `synthetic_span_cannot_be_evidence` | — | ✅ |
++| M5 | ZWNJ policy explicit and recorded | `zwnj_policy_recorded_in_view_config` | `zwnj_names` | ⏳ |
++| I1/I2 | Hash is over raw bytes | `hash_changes_on_crlf_only_change` | `crlf`, `lf` | ✅ |
++| I4 | Revert reuses the existing revision | `revert_reactivates_existing_revision` | scan-sequence fixture | ⏳ |
++| I5 | Observations are logged, not duplicated revisions | `repeated_scans_log_observations_only` | — | ⏳ |
++| I6/I10 | Unique-hash disappearance + appearance within one scan = rename | `unique_hash_move_is_rename` | scan-sequence fixture | ⏳ |
++| I6/I7/I10 | Ambiguous hash is not a rename | `duplicate_content_is_not_rename` | `duplicate_files` | ⏳ |
++| I7/I8/I10 | Reappearing path never automatically revives a tombstone | `path_reappearance_does_not_revive_tombstone` | scan-sequence fixture | ⏳ |
++| I8/I10 | Same bytes at a tombstoned path create a new document plus hypothesis | `reappearance_same_bytes_makes_revival_hypothesis_not_revival` | scan-sequence fixture | ⏳ |
++| I8/I10 | Different bytes at a tombstoned path create a new document plus path-reuse hypothesis | `reappearance_different_bytes_makes_new_document_and_path_reuse_hypothesis` | scan-sequence fixture | ⏳ |
++| I8/I10 | A tombstone is terminal without human judgement | `tombstone_is_terminal_without_judgement` | scan-sequence fixture | ⏳ |
++| I8/I10 | Accepted continuity links IDs without merging them | `accepted_continuity_links_ids_without_merging` | scan-sequence fixture | ⏳ |
++| I8/I10 | Rejected continuity does not resurface | `rejected_continuity_does_not_resurface` | scan-sequence fixture | ⏳ |
++| I6/I10 | Path and content change together = new document; hypothesis only when configured | `move_and_edit_creates_new_document` | scan-sequence fixture | ⏳ |
++| B2 | Blocks plus `Unparsed` cover every byte | `blocks_cover_whole_file` | all fixtures, property test | ⏳ |
++| B3 | Child inside parent, siblings disjoint | `block_tree_is_well_formed` | property test | ⏳ |
++| B4 | Malformed input yields diagnostics, no loss | `broken_frontmatter_is_unparsed_with_diagnostic` | `broken_frontmatter`, `unterminated_fence` | ⏳ |
++| B5 | Obsidian syntax inside code is ignored | `wikilink_in_code_block_not_a_link` | `wikilink_in_code` | ⏳ |
++| B6 | Parser is deterministic | `parse_twice_identical` | all fixtures | ⏳ |
++| E2 | Cached excerpt equals source | `evidence_excerpt_verifies_against_blob` | `persian_basic`, `emoji` | ⏳ storage (R3); the source-level check is E2 below |
++| R1 | Vault is never modified | `scan_leaves_vault_bytes_and_mtimes_unchanged` | read-only fixture directory | ⏳ |
++| R2 | Database inside a vault root is refused | `db_path_inside_vault_is_rejected` | — | ⏳ |
++| R3 | Reconstruction works after source deletion | `reconstruct_after_source_deleted` | scan-sequence fixture | ⏳ |
++| P1 | Unchanged rescan is a no-op | `rescan_unchanged_creates_nothing` | — | ⏳ |
++| P2 | Clean rebuild is content-identical | `clean_scan_is_reproducible` | all fixtures | ⏳ |
++| P3 | Interrupted scan leaves consistent state | `interrupted_scan_is_atomic_per_revision` | fault-injection | ⏳ |
++| C1 | Crate edges are enforced | `forbidden_dependency_edges_fail_build` (domain half exists as `domain_has_no_io_or_nie_dependencies`) | `cargo metadata` | ⏳ ingest/storage edges |
++| C3 | Domain constructors reject invalid values | `compile_fail` doctest on `Span::new`; validating constructors tested per type | — | ✅ |
++| M7 | Derived spans and mapped results are bound to their map and source | `derived_span_from_another_map_is_rejected` | — | ✅ |
++| M6/E1 | Evidence keeps exact fragments; the hull is display-only | `fragments_are_exact_and_the_hull_is_display_only` | gap-in-source fixture | ✅ |
++| E1 | Fragments are non-empty, sorted, disjoint, not touching | `evidence_fragments_reject_invalid_shapes` | — | ✅ |
++| E1/S4 | Evidence cannot target the preamble or a foreign source | `evidence_cannot_point_into_the_preamble_or_a_foreign_source` | `bom_utf8` | ✅ |
++| E2 | Per-fragment excerpts verify against the source text | `evidence_from_a_raw_span_is_exact` | `persian_basic`, `zwnj_names`, `emoji`, `mixed_script` | ✅ |
++| M2/Exact | Derived ranges must be valid slices of the derived text | `derived_ranges_must_be_valid_slices_of_the_derived_text` | Persian fixture | ✅ |
+ 
+ ### Required fixtures (Persian and Obsidian edge cases)
+ 
+@@ -277,4 +286,9 @@ These are the choices made in this draft that deserve explicit approval or chang
+ 11. **Maximum file size** for Milestone 0 is not decided here. A limit is needed before the first scan of a real vault.
+ 12. **Concepts complete, schema staged:** §12 fixes the conceptual boundaries now, and database tables for them arrive with the milestone that needs them.
+ 
+-Resolved by the append-only decision log: items **6** and **7**. The contract text above is the consolidated current wording; DEC-001 and DEC-002 remain the authoritative decision records.
++Resolved by the append-only decision log: items **6** and **7** (DEC-001, DEC-002), **13** and **14** (DEC-003, DEC-004). The contract text above is the consolidated current wording; DEC-001 and DEC-002 remain the authoritative decision records.
++13. **Evidence stores exact raw fragments plus a display hull** — resolved by DEC-003.
++14. **Exact is content-verified and single-range; offset maps, mapped results and derived spans are bound to their source** — resolved by DEC-004.
++15. **Open: file types in scope.** The overview promises `.md` and `.txt`; the Milestone 0 scanner design reads `.md` only. Plain text has no Markdown structure, so a `.txt` parser (paragraph-only) must be specified before it is enabled.
++16. **Open: symlink policy.** ARCHITECTURE §2.1 says symlinks outside approved roots are not followed. The Milestone 0 scanner proposal is stricter: never follow symlinks, record them as skipped entries. Needs a decision before Step B.
++17. **Open: where normalization lives.** ARCHITECTURE assigns it to `nie-ingest`; this contract treats its outputs as derived views over `nie-domain` types. A separate crate may be justified once normalization exists.
+diff --git a/docs/decisions/DEC-003.md b/docs/decisions/DEC-003.md
+new file mode 100644
+index 0000000..94645e8
+--- /dev/null
++++ b/docs/decisions/DEC-003.md
+@@ -0,0 +1,25 @@
++# DEC-003 — Evidence stores exact raw fragments plus a display hull
++
++**Status:** accepted  
++**Resolves:** SOURCE_CONTRACT §13, item 13; the open design question in DOMAIN_IMPLEMENTATION_REVIEW §2  
++**Supersedes:** the single-span wording of M6, E1, E2 in SOURCE_CONTRACT v0.2
++
++## Problem
++
++A derived span can map to several disjoint source ranges (for example text that skipped inline markup). Storing only the covering hull records bytes that did not contribute to the derived text. That is a conservative display range, but it is not the evidence.
++
++## Decision
++
++1. Evidence is an **ordered, non-empty set of exact `RawSpan` fragments**. Fragments are sorted, disjoint, non-empty and not touching (touching ranges are merged), each valid for its revision and after the preamble.
++2. The **hull** (first fragment start to last fragment end) is derived data for display and context. It never replaces the fragments and is never cited as evidence.
++3. Cached excerpts are per fragment and verified against the revision text (E2).
++4. Fidelity (the weakest touched) and the view id are recorded in provenance (M6).
++5. `MappedSource::evidence_raw_span` is replaced by `MappedSource::to_evidence_fragments`.
++
++## Consequences for schema (applied in DATA_MODEL §3.2)
++
++`Evidence` keeps `revision_id`, `evidence_role`, `fidelity`, nullable `view_id`; fragments move to an `evidence_fragment` table `(evidence_id, ordinal, raw_start, raw_end, quoted_text)`. `hull_start` and `hull_end` may be stored as display columns.
++
++## Tests
++
++`fragments_are_exact_and_the_hull_is_display_only`, `adjacent_source_ranges_merge_into_one_fragment`, `evidence_fragments_reject_invalid_shapes`, `evidence_cannot_point_into_the_preamble_or_a_foreign_source`, `evidence_from_a_raw_span_is_exact`.
+diff --git a/docs/decisions/DEC-004.md b/docs/decisions/DEC-004.md
+new file mode 100644
+index 0000000..8ee2586
+--- /dev/null
++++ b/docs/decisions/DEC-004.md
+@@ -0,0 +1,23 @@
++# DEC-004 — Exact is content-verified and single-range; maps and spans are bound to their source
++
++**Status:** accepted  
++**Resolves:** SOURCE_CONTRACT §13, item 14; DOMAIN_IMPLEMENTATION_REVIEW findings 1.1, 1.2, 3  
++**Amends:** SOURCE_CONTRACT §4 (Exact definition, M2) and adds M7
++
++## Decision
++
++1. **Exact means byte-identical to one contiguous decoded range**, and construction proves it. `OffsetMap::build(source, derived_text, specs)` compares the derived slice with the source slice. Equal length is not enough. Exact with zero or several decoded ranges is rejected. Discontiguous source text is several adjacent Exact segments.
++2. **Every segment's derived range must be a valid slice of the derived text** (in bounds, on UTF-8 boundaries), whatever its fidelity.
++3. **Binding (M7).** `OffsetMap<'a>` borrows the `DecodedSource` it was built against and cannot outlive it. `MappedSource<'a>` keeps the same borrow. The source is no longer a parameter of mapping or evidence conversion, so a different source cannot be supplied.
++4. **Derived span identity.** A derived span carries the id of the map that minted it. A span from another map is rejected with `ForeignDerivedSpan` even when its offsets fit. Span equality includes this identity.
++5. **No `expect` in library code.** Empty mappings return `NoSourceMapping`; `DecodedSource::decode` has a typed fallback instead of `expect`.
++
++## Rejected alternatives
++
++* Keeping `derived_len` and trusting the caller for Exact: this is the original defect.
++* Allowing multi-range Exact and narrowing it approximately: contradicts "Exact".
++* A blanket ban on `expect` as policy: not adopted as a rule; the library simply has none because each one was avoidable.
++
++## Tests
++
++`exact_mapping_rejects_content_mismatch_and_multiple_ranges`, `derived_ranges_must_be_valid_slices_of_the_derived_text`, `derived_span_from_another_map_is_rejected`, `exact_narrowing_never_cuts_a_character`, and the `compile_fail` doctest on `OffsetMap`.
+diff --git a/docs/reviews/DOMAIN_IMPLEMENTATION_REVIEW.md b/docs/reviews/DOMAIN_IMPLEMENTATION_REVIEW.md
+index bbeaf06..1ec9aca 100644
+--- a/docs/reviews/DOMAIN_IMPLEMENTATION_REVIEW.md
++++ b/docs/reviews/DOMAIN_IMPLEMENTATION_REVIEW.md
+@@ -1,6 +1,6 @@
+ # NIE Domain Implementation Review
+ 
+-**Status:** Review findings; proposed changes are not yet implemented  
++**Status:** Findings 1.1, 1.2, 3 and 4 resolved in code (commit "nie-domain: verified Exact, source-bound OffsetMap, ..."); finding 2 resolved by DEC-003; the register was reconciled (finding 5). Items in §6 remain optional.  
+ **Scope:** `nie-domain` source and offset-mapping code in the current repository snapshot  
+ **Purpose:** Record code-level findings without silently changing the contract or claiming fixes that have not been made.
+ 
+@@ -76,3 +76,19 @@ The current review environment did not have the Rust toolchain available, so tes
+ 6. Only then proceed with Milestone 0 Step B.
+ 
+ No Story model, Story discovery code, or database schema changes are made by this review.
++
++## 8. Resolution (added after the fixes)
++
++| Finding | Resolution | Evidence |
++|---|---|---|
++| 1.1 Exact not content-verified | `OffsetMap::build` takes the complete derived text and compares each Exact segment byte for byte; segment ranges must be valid slices of it (DEC-004) | `exact_mapping_rejects_content_mismatch_and_multiple_ranges`, `derived_ranges_must_be_valid_slices_of_the_derived_text` |
++| 1.2 Exact multi-range | Exact requires exactly one contiguous decoded range; narrowing is now always precise (DEC-004) | same test; `exact_narrowing_never_cuts_a_character` |
++| 2 Hull versus exact evidence | Evidence stores ordered exact fragments; the hull is display-only (DEC-003). `MappedSource::to_evidence_fragments` replaces `evidence_raw_span` | `fragments_are_exact_and_the_hull_is_display_only`, `evidence_fragments_reject_invalid_shapes` |
++| 3 `MappedSource` not bound to a source | `OffsetMap<'a>` and `MappedSource<'a>` borrow the `DecodedSource`; the source is no longer an argument. Derived spans carry the id of the minting map (M7). Reviewer's example fails to compile or is rejected | `derived_span_from_another_map_is_rejected`; `compile_fail` doctest on `OffsetMap` |
++| 4 Invariant-backed `expect` | All `expect` calls removed from library code; empty mappings return `NoSourceMapping` | `grep expect( crates/nie-domain/src` is empty |
++| 5 Test register | §11 now has a Status column (✅ implemented, ⏳ planned) generated from the actual test names | SOURCE_CONTRACT §11 |
++| 6 Convenience / diagnostics | `whole_raw_span`, `whole_decoded_span` added; synthetic errors split into missing position versus non-empty position | source.rs, offset_map.rs |
++
++Fail-first record: before the fix, a multi-range Exact segment and a foreign `DecodedSource` were both accepted (two probe tests failed on the old code). The equal-length-different-text case could not even be expressed on the old API because the derived text was never passed in, which is the defect itself.
++
++Test count: 28 before, 37 after (`cargo test`), `cargo clippy --all-targets -- -D warnings` clean.
+-- 
+2.43.0
+

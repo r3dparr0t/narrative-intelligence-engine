@@ -116,9 +116,18 @@ impl DecodedSource {
         } else {
             0
         };
-        // Validated above, so this cannot fail; no lossy conversion is ever used.
-        let text = String::from_utf8(bytes[bom_len..].to_vec())
-            .expect("validated as UTF-8 before slicing at the BOM boundary");
+        // Already validated above; the typed fallback keeps this path panic-free and
+        // never falls back to a lossy conversion.
+        let text = match String::from_utf8(bytes[bom_len..].to_vec()) {
+            Ok(text) => text,
+            Err(e) => {
+                let raw_offset = (bom_len + e.utf8_error().valid_up_to()) as u64;
+                return Err(DecodeFailure {
+                    error: DecodeError::InvalidUtf8 { raw_offset },
+                    raw,
+                });
+            }
+        };
         Ok(Self {
             raw,
             bom_len: bom_len as u64,
@@ -164,6 +173,16 @@ impl DecodedSource {
             return false;
         }
         self.text.is_char_boundary((offset - self.bom_len) as usize)
+    }
+
+    /// The whole file as a raw span (including the BOM, if any).
+    pub fn whole_raw_span(&self) -> Result<RawSpan, SpanError> {
+        self.raw_span(0, self.raw_len())
+    }
+
+    /// The whole decoded text as a decoded span.
+    pub fn whole_decoded_span(&self) -> Result<DecodedSpan, SpanError> {
+        self.decoded_span(0, self.decoded_len())
     }
 
     /// Mint a raw span, validating S1 and S4.

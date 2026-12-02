@@ -1,18 +1,15 @@
 # docs
 
-Canonical design documents live here, in git.
+Canonical design documents live here, in git. The Dropbox folder `Narrative-Intelligence-Engine` is a snapshot of this directory.
 
-Copy these from the Dropbox folder `Narrative-Intelligence-Engine` into this directory:
-
-| Dropbox file | Place it as |
+| File | Purpose |
 |---|---|
-| `README.md` | `docs/overview.md` |
-| `ARCHITECTURE.md` | `docs/ARCHITECTURE.md` |
-| `DATA_MODEL.md` | `docs/DATA_MODEL.md` |
-| `SEARCH_DESIGN.md` | `docs/SEARCH_DESIGN.md` |
-| `ROADMAP.md` | `docs/ROADMAP.md` |
-| `SOURCE_CONTRACT.md` | `docs/SOURCE_CONTRACT.md` |
-| `DECISIONS.md` | `docs/decisions/DEC-001.md` |
+| `overview.md` | Project overview (the original README) |
+| `ARCHITECTURE.md` | Components, data flow, crate boundaries |
+| `DATA_MODEL.md` | Logical schema and provenance model |
+| `SOURCE_CONTRACT.md` | Source integrity, offsets, identity, evidence; test register |
+| `decisions/` | Append-only decision log, one file per decision |
+| `reviews/` | Implementation reviews and their resolutions |
+| `SEARCH_DESIGN.md`, `ROADMAP.md` | Not yet in git. Copy them unchanged from the Dropbox folder |
 
 Decision log rule: one file per decision, append-only. A new decision supersedes an old one by reference, never by editing it.
-From now on the git copy is the canonical one; the Dropbox copies are a snapshot.

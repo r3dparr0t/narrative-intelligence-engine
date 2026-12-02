@@ -1,6 +1,6 @@
 # NIE Domain Implementation Review
 
-**Status:** Review findings; proposed changes are not yet implemented  
+**Status:** Findings 1.1, 1.2, 3 and 4 resolved in code (commit "nie-domain: verified Exact, source-bound OffsetMap, ..."); finding 2 resolved by DEC-003; the register was reconciled (finding 5). Items in §6 remain optional.  
 **Scope:** `nie-domain` source and offset-mapping code in the current repository snapshot  
 **Purpose:** Record code-level findings without silently changing the contract or claiming fixes that have not been made.
 
@@ -76,3 +76,19 @@ The current review environment did not have the Rust toolchain available, so tes
 6. Only then proceed with Milestone 0 Step B.
 
 No Story model, Story discovery code, or database schema changes are made by this review.
+
+## 8. Resolution (added after the fixes)
+
+| Finding | Resolution | Evidence |
+|---|---|---|
+| 1.1 Exact not content-verified | `OffsetMap::build` takes the complete derived text and compares each Exact segment byte for byte; segment ranges must be valid slices of it (DEC-004) | `exact_mapping_rejects_content_mismatch_and_multiple_ranges`, `derived_ranges_must_be_valid_slices_of_the_derived_text` |
+| 1.2 Exact multi-range | Exact requires exactly one contiguous decoded range; narrowing is now always precise (DEC-004) | same test; `exact_narrowing_never_cuts_a_character` |
+| 2 Hull versus exact evidence | Evidence stores ordered exact fragments; the hull is display-only (DEC-003). `MappedSource::to_evidence_fragments` replaces `evidence_raw_span` | `fragments_are_exact_and_the_hull_is_display_only`, `evidence_fragments_reject_invalid_shapes` |
+| 3 `MappedSource` not bound to a source | `OffsetMap<'a>` and `MappedSource<'a>` borrow the `DecodedSource`; the source is no longer an argument. Derived spans carry the id of the minting map (M7). Reviewer's example fails to compile or is rejected | `derived_span_from_another_map_is_rejected`; `compile_fail` doctest on `OffsetMap` |
+| 4 Invariant-backed `expect` | All `expect` calls removed from library code; empty mappings return `NoSourceMapping` | `grep expect( crates/nie-domain/src` is empty |
+| 5 Test register | §11 now has a Status column (✅ implemented, ⏳ planned) generated from the actual test names | SOURCE_CONTRACT §11 |
+| 6 Convenience / diagnostics | `whole_raw_span`, `whole_decoded_span` added; synthetic errors split into missing position versus non-empty position | source.rs, offset_map.rs |
+
+Fail-first record: before the fix, a multi-range Exact segment and a foreign `DecodedSource` were both accepted (two probe tests failed on the old code). The equal-length-different-text case could not even be expressed on the old API because the derived text was never passed in, which is the defect itself.
+
+Test count: 28 before, 37 after (`cargo test`), `cargo clippy --all-targets -- -D warnings` clean.

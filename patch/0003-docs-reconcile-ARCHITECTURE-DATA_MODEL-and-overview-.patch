@@ -1,0 +1,976 @@
+From dde75e7ff413e400e5eaa016a7fc70ece78c0d82 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 2 Dec 2026 08:09:46 +0000
+Subject: [PATCH 3/4] docs: reconcile ARCHITECTURE, DATA_MODEL and overview
+ with the source contract v0.3
+
+---
+ README.md            |   2 +-
+ docs/ARCHITECTURE.md | 317 ++++++++++++++++++++++++++++++++++
+ docs/DATA_MODEL.md   | 396 +++++++++++++++++++++++++++++++++++++++++++
+ docs/README.md       |  21 +--
+ docs/overview.md     | 180 ++++++++++++++++++++
+ 5 files changed, 903 insertions(+), 13 deletions(-)
+ create mode 100644 docs/ARCHITECTURE.md
+ create mode 100644 docs/DATA_MODEL.md
+ create mode 100644 docs/overview.md
+
+diff --git a/README.md b/README.md
+index 1f4c394..c6ec9a1 100644
+--- a/README.md
++++ b/README.md
+@@ -4,7 +4,7 @@ Local-first Rust engine that reads a Markdown/Obsidian vault and builds an evide
+ 
+ ## Status
+ 
+-Milestone 0 (Source Integrity), step A: `nie-domain` is implemented and tested.
++Milestone 0 (Source Integrity), step A: `nie-domain` is implemented and tested (37 tests): raw/decoded source, coordinate-space spans, content-verified offset maps bound to their source, evidence fragments.
+ Not yet built: `nie-ingest` (scan, parse, identity), `nie-storage` (SQLite, blob store), `nie-cli`.
+ 
+ ## Requirements
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+new file mode 100644
+index 0000000..2a64519
+--- /dev/null
++++ b/docs/ARCHITECTURE.md
+@@ -0,0 +1,317 @@
++# System Architecture
++## Narrative Intelligence Engine
++
++**Status:** Proposed architecture, reconciled with SOURCE_CONTRACT v0.3 (source integrity, identity, offsets, evidence)  
++**Implementation language:** Rust  
++**Deployment model:** Local-first, single-user initially
++
++> Where this document and `SOURCE_CONTRACT.md` disagree about source fidelity, offsets, document identity, or evidence, the contract wins.
++
++---
++
++## 1. Architectural goals
++
++The architecture must support a corpus that grows over time, contains inconsistent metadata, and may deliberately use ambiguity as a narrative device. It must not assume that one name maps to one entity, that chronological order equals narrative order, or that semantic similarity proves a relationship.
++
++Primary quality attributes:
++
++- **Correctness:** source text and offsets remain stable and inspectable.
++- **Explainability:** each result has provenance and evidence.
++- **Incrementality:** changed documents trigger bounded reprocessing.
++- **Replaceability:** parsers, models, and index implementations sit behind interfaces.
++- **Resilience:** a failed model call cannot corrupt the corpus or invalidate deterministic indexes.
++- **Privacy:** no network call occurs unless explicitly configured.
++- **Testability:** each pipeline stage has fixtures and deterministic tests.
++
++## 2. High-level component model
++
++### 2.1 Vault Connector
++
++Responsibilities:
++- traverse configured roots;
++- include/exclude paths and file types;
++- identify files using canonical paths and **raw-byte content hashes** (BLAKE3);
++- detect additions, modifications, renames, and deletions under the identity rules of contract §5.3 (DEC-001, DEC-002);
++- apply a per-file size cap (Milestone 0: 16 MiB; a larger file is reported as `too_large`, never silently skipped);
++- avoid following symlinks outside approved roots (the stricter Milestone 0 policy is an open decision, contract §13 item 16);
++- record scan checkpoints.
++
++The connector is read-only. File identity must not rely on path alone: paths change, while content revisions and stable document IDs must remain distinguishable. Continuity of a document across scans requires uninterrupted observation; a path match never bridges an observed absence.
++
++### 2.2 Parser
++
++Parse source into a loss-aware intermediate representation (IR):
++
++- raw document bytes and decoded text;
++- frontmatter key/value structure;
++- headings and section hierarchy;
++- paragraphs, lists, blockquotes, code blocks;
++- tags and aliases;
++- Obsidian wikilinks, embeds, and block references;
++- ordinary Markdown links;
++- exact source spans for all extractable blocks.
++
++The parser works on three layers (contract §1): **Raw Source** (exact file bytes, the only ground truth), **Decoded Source** (UTF-8 interpretation, BOM excluded, no normalization, no line-ending conversion), and **Derived Views** (normalized or extracted text). All persisted spans are **byte offsets in Raw Source**; other coordinate spaces are derived on demand and UI positions are never stored (contract §2). The tree of blocks covers every byte of the file: content that cannot be parsed becomes an explicit `Unparsed` span with a diagnostic.
++
++Malformed frontmatter or unsupported Markdown must produce diagnostics, not silent data loss.
++
++### 2.3 Normalization
++
++Normalization is for matching and indexing only. It must never overwrite source text. Its output is a **Derived View** with an `OffsetMap` back to decoded source: each segment is `Exact` (verified byte-identical to one contiguous source range), `Collapsed` (several source code points became fewer), or `Synthetic` (inserted text that can never be evidence). Normalizer policy is versioned and the ZWNJ policy is explicit.
++
++Persian-specific requirements:
++- normalize Arabic Yeh/Kaf variants for search keys;
++- handle ZWNJ ( نیم‌فاصله ) consistently without destroying meaningful token boundaries;
++- preserve original spelling and punctuation;
++- support Arabic and Persian digits as searchable variants;
++- support Persian/Arabic inflection and morphology through a replaceable analyzer;
++- handle transliteration and Latin/Persian name variants as candidate equivalences, not automatic identity facts.
++
++Every normalized token or alias retains a pointer to its original source span through the offset map. Evidence that originates in a derived view is stored as exact raw fragments (contract M6, DEC-003).
++
++### 2.4 Extraction
++
++Deterministic extractors run before probabilistic ones:
++
++1. Obsidian metadata and links;
++2. headings, dates, and structured fields;
++3. exact phrase and alias matches;
++4. configurable dictionaries and patterns;
++5. rule-based event/relationship extraction;
++6. optional model-assisted extraction.
++
++Extractor outputs are observations or candidates. They do not directly become accepted canonical facts.
++
++### 2.5 Narrative Analysis
++
++Subdomains should be logically separated even if initially implemented in one crate:
++
++- entity and mention resolution;
++- alias and identity hypotheses;
++- typed relation extraction;
++- event and temporal analysis;
++- motif and theme candidates;
++- character/concept state evolution;
++- contradiction and narrative-gap detection;
++- cross-document pattern discovery.
++
++A narrative relation should have a defined type and semantics. “Appears in same document” is a co-occurrence observation, not proof of friendship, causality, or shared identity.
++
++### 2.6 Discovery Engine
++
++Two complementary modes:
++
++**Guided Discovery**
++- user asks a question or defines a pattern;
++- engine compiles it into retrieval and analysis steps;
++- candidate results are ranked and supported with evidence;
++- user can refine or save the query as a reusable investigation.
++
++**Autonomous Discovery**
++- engine periodically evaluates corpus-wide signals;
++- detects unusual recurrence, structural parallels, temporal gaps, possible aliases, relation changes, contradictions, and clusters;
++- emits reviewable discovery candidates;
++- explains the signal and the evidence that triggered it.
++
++Autonomous discovery must be conservative. It should prefer “possible connection worth reviewing” over a confident but unsupported assertion.
++
++### 2.7 Search and Retrieval
++
++Tantivy handles lexical retrieval and fielded search. Semantic retrieval is a separate optional layer. Retrieval should support hybrid ranking without merging scores in an opaque way.
++
++The search API should expose:
++- lexical score;
++- semantic score when available;
++- structural boosts (title, alias, tag, heading);
++- recency/version information;
++- filters for source, entity, relation type, date, and review state.
++
++### 2.8 Storage
++
++SQLite is the authoritative store for NIE's structured analysis state:
++- documents and revisions;
++- revision observations (one per scan that saw a file);
++- the raw bytes of every revision, in a content-addressed blob store owned by NIE (contract R3), so exact reconstruction never depends on the vault;
++- parsed blocks and source spans;
++- entities and mentions;
++- relations and evidence;
++- continuity hypotheses and human judgements;
++- discovery runs and candidates;
++- review decisions;
++- configuration and processing checkpoints.
++
++Tantivy indexes are derived and rebuildable. Embedding/vector indexes are also derived and rebuildable. SQLite must not depend on either index to remain internally coherent. NIE's database lives outside every configured vault root.
++
++### 2.9 API and UI
++
++Axum exposes a local API. The UI is a client of that API, not a second implementation of business logic.
++
++Initial UI surfaces:
++- corpus overview and ingestion status;
++- full-text search;
++- document reader with highlighted evidence;
++- entity detail and alias review;
++- relation/evidence inspector;
++- graph explorer with filters;
++- timeline and motif views;
++- discovery inbox for autonomous candidates;
++- settings for vault roots, models, and privacy.
++
++## 3. Data flow
++
++```text
++SCAN
++  -> identify file and compute raw-byte content hash
++  -> compare with the last observed revision (contract §5.3)
++  -> decode (UTF-8 only; otherwise record an undecodable revision)
++  -> parse changed content
++  -> persist document revision, raw blob, observation and parse diagnostics
++  -> update Tantivy document
++  -> extract deterministic observations
++  -> schedule optional model-assisted tasks
++  -> generate candidate entities/relations/events
++  -> attach evidence and provenance
++  -> persist candidate state
++  -> refresh graph projections
++```
++
++Deletion handling (DEC-001):
++- mark the source document as a **tombstone**; a tombstone is terminal for automatic processing;
++- invalidate or supersede derived evidence from that revision;
++- preserve historical analysis records, blocks, evidence, and hypotheses for audit;
++- remove stale records from active search indexes;
++- never physically delete user source files.
++
++Rename and reappearance handling (DEC-001, DEC-002):
++- a new path is a **rename** only when its raw-byte hash matches exactly one document that disappeared in the same scan, and no other new file shares that hash;
++- every other new path, including a returning path with identical bytes and a path-and-content change observed together, is a **new document**;
++- the engine may record a `ContinuityHypothesis` (`revival`, `path_reuse`, `move_and_edit`) but a hypothesis never changes identity; only a recorded human judgement links two `DocumentId`s, and it never merges them;
++- file-system identity (inode and the like) is not used as an identity signal: sync clients commonly replace files on every write.
++
++## 4. Processing model
++
++Use explicit, versioned pipeline stages. Each stage records:
++- input revision IDs;
++- extractor/version identifier;
++- configuration hash;
++- model/provider and model version, if applicable;
++- start/end time and status;
++- output IDs;
++- diagnostics and errors.
++
++A stage is reusable only when its input and configuration fingerprints match. A change to a parser or normalization policy may require reprocessing even if source text is unchanged.
++
++Recommended initial execution model:
++- synchronous scan orchestration;
++- bounded worker pool for parsing/indexing;
++- separate bounded queue for model calls;
++- cancellation tokens for long-running jobs;
++- SQLite write coordination through a single writer or carefully scoped transactions.
++
++Do not introduce a distributed queue or microservices for a single-user local application.
++
++## 5. Crate boundaries
++
++Milestone 0 uses three library crates plus a CLI binary (contract §10). Dependency edges are enforced by tests.
++
++| Crate | Owns | Must not own |
++|---|---|---|
++| `nie-domain` | IDs, hashes, `RawSource`/`DecodedSource`, coordinate-space spans, `OffsetMap`, `EvidenceFragments`, revision and block types, invariants | filesystem, SQLite, HTTP, model SDKs, any other NIE crate |
++| `nie-ingest` | scanning, decoding orchestration, parsing, identity matching | persistence, narrative truth decisions |
++| `nie-storage` | SQLite schema/repositories/migrations, blob store | business interpretation, text parsing, identity decisions |
++| `nie-cli` | wiring and commands (composition root) | domain logic |
++
++Deferred until their milestone needs them (their concepts remain part of the design, their crates do not exist yet): `nie-index` (Tantivy), `nie-analysis` (extractors and candidate generation), `nie-discovery` (guided/autonomous workflows), `nie-graph` (projections and traversals), `nie-api` (Axum routes). Normalization has no crate of its own yet; where it lives is an open decision (contract §13 item 17).
++
++Avoid premature splitting into a crate per noun. Split when compile-time dependencies, ownership, or test isolation justify it.
++
++## 6. Core interfaces (conceptual)
++
++```rust
++trait DocumentParser {
++    fn parse(&self, source: &DecodedSource) -> ParsedDocument;
++}
++
++trait Extractor {
++    fn id(&self) -> ExtractorId;
++    fn version(&self) -> &str;
++    fn extract(&self, input: &ExtractionInput) -> Result<Vec<Observation>, ExtractError>;
++}
++
++trait SearchBackend {
++    fn index_revision(&self, revision: &DocumentRevision) -> Result<(), IndexError>;
++    fn search(&self, query: &SearchQuery) -> Result<SearchResults, SearchError>;
++}
++
++trait ModelProvider {
++    fn capabilities(&self) -> ModelCapabilities;
++    async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, ModelError>;
++}
++```
++
++These are illustrative contracts, not a mandate to implement async traits or object-safe abstractions everywhere. Prefer concrete types until multiple implementations are needed. The parser, for example, is a pure function of `(raw bytes, parser_version, config)` and is a plain function until a second implementation exists.
++
++## 7. Graph architecture
++
++The graph is a projection over evidence-backed domain records, not the primary source of truth.
++
++Node types may include:
++- document, revision, block;
++- entity, entity mention, identity hypothesis;
++- event, place, object, concept, motif;
++- discovery candidate.
++
++Edge types must be typed:
++- `MENTIONED_IN`;
++- `LINKS_TO`;
++- `ALIAS_CANDIDATE_OF`;
++- `POSSIBLY_SAME_AS`;
++- `PARTICIPATED_IN`;
++- `LOCATED_AT`;
++- `PRECEDES`;
++- `CAUSES_CANDIDATE`;
++- `CONTRADICTS`;
++- `REPEATS_MOTIF`;
++- and user-defined relation types.
++
++Do not render every edge equally. Visual encodings should distinguish explicit, inferred, statistical, and user-confirmed relations. Include edge evidence, confidence, time scope, and review state in the inspector.
++
++## 8. LLM boundary
++
++LLMs are optional workers behind a provider interface. They may:
++- propose entity/relation candidates;
++- classify a passage under a defined schema;
++- explain why evidence may support a hypothesis;
++- suggest questions for further investigation.
++
++They must not:
++- edit source files;
++- silently merge identities;
++- fabricate evidence spans;
++- convert their own generated explanation into independent evidence;
++- bypass schema validation;
++- write directly into accepted-fact tables.
++
++All model output must be validated, linked to supplied source spans, and stored as a candidate with model provenance.
++
++## 9. Security and privacy
++
++- Bind the local API to loopback by default.
++- Require explicit opt-in for LAN access.
++- Do not expose vault contents through unauthenticated network interfaces.
++- Keep secrets out of configuration files and logs.
++- Make outbound model requests visible and configurable.
++- Support offline mode.
++- Treat note contents as untrusted data; never execute embedded scripts or instructions.
++- Provide a clear “what leaves this machine?” setting.
++
++## 10. Architectural decisions to validate early
++
++1. Markdown parser and source-offset fidelity. *Offsets: decided (raw bytes, contract §2); parser fidelity: Milestone 0, step B.*
++2. Tantivy schema and incremental update strategy.
++3. SQLite transaction and migration strategy.
++4. Persian tokenization/normalization quality.
++5. Stable document/revision identity under rename and move. *Decided: DEC-001, DEC-002; implementation in Milestone 0, step B.*
++6. Evidence-span mapping through normalization and chunking. *Decided: exact fragments plus display hull (DEC-003); implemented in `nie-domain`.*
++7. Whether vector search is justified by real queries, not fashion.
++8. Graph layout performance on realistic corpus sizes.
+diff --git a/docs/DATA_MODEL.md b/docs/DATA_MODEL.md
+new file mode 100644
+index 0000000..24f19cc
+--- /dev/null
++++ b/docs/DATA_MODEL.md
+@@ -0,0 +1,396 @@
++# Data Model
++## Entities, relations, evidence, and narrative uncertainty
++
++**Status:** Proposed logical schema, reconciled with SOURCE_CONTRACT v0.3  
++**Persistence:** SQLite  
++**Rule:** The graph is derived; evidence-backed records are authoritative.
++
++> Where this document and `SOURCE_CONTRACT.md` disagree about source fidelity, offsets, document identity, or evidence, the contract wins. Physical tables arrive milestone by milestone (contract §13, item 12); sections marked *(contract)* are already fixed there.
++
++---
++
++## 1. Modelling principles
++
++The data model must preserve distinctions that ordinary note graphs tend to erase:
++
++- a **document** is not the same thing as a document revision;
++- a **mention** is not the same thing as an entity;
++- an **alias hypothesis** is not an accepted identity;
++- a **relation candidate** is not an established relation;
++- a **narrator's claim** is not necessarily a fact about the story world;
++- two events appearing near each other does not establish causality;
++- absence of a mention is not proof of absence.
++
++Every claim should answer:
++1. What is being claimed?
++2. Who or what proposed it?
++3. Which exact source spans support or challenge it?
++4. Which document revisions were used?
++5. How confident is the system, and on what basis?
++6. Has a human reviewed it?
++
++Two further rules come from the source contract:
++
++- **A span without a coordinate space is meaningless.** Every persisted offset is a byte offset into the **raw file bytes** of a stated revision. Offsets in decoded text, normalized text, or a UI (for example UTF-16) are derived on demand and never stored.
++- **Conversions between knowledge kinds create new records.** A mention is never promoted to a claim in place, and a judgement supersedes a candidate by reference without overwriting it.
++
++## 2. Core records
++
++### 2.1 Document
++
++Represents a logical source file across its life.
++
++Suggested fields:
++- `document_id` — stable NIE UUID;
++- `source_uri` — connector-specific source identifier;
++- `current_path`;
++- `format`;
++- `created_at`, `updated_at`;
++- `active_revision_id`;
++- `state` — `live` or `tombstoned`; a tombstone is terminal for automatic processing (DEC-001);
++- `tombstoned_at`;
++- `metadata_json`.
++
++Path is mutable and must not be the sole identity key. A path that returns after an observed absence never revives a tombstoned document; see 2.2b.
++
++### 2.2 DocumentRevision
++
++Immutable snapshot of a document's content at an observed point in time.
++
++Fields:
++- `revision_id`;
++- `document_id`;
++- `content_hash` — over the **raw bytes**; `content_hash_algo` is stored beside it (`blake3-256`);
++- `byte_length` (raw length);
++- `raw_blob_ref` — the exact bytes in NIE's own content-addressed blob store, so reconstruction survives deletion of the source file *(contract R3)*;
++- `encoding` (`utf-8` in Milestone 0);
++- `bom_len` (0 or 3);
++- `decode_status` (`decoded`, `undecodable`, `binary_suspect`) — an undecodable file still gets a revision and a blob, but no blocks;
++- `source_modified_at`;
++- `ingested_at`;
++- `parser_version`;
++- `normalizer_version`.
++
++A revision is immutable. Reprocessing under a new parser/configuration should be represented by a processing run, not by rewriting the source revision. A document has at most one revision per `content_hash`: content that returns to bytes seen before re-activates the existing revision instead of creating a duplicate *(contract I4)*. Files above the size cap (Milestone 0: 16 MiB) produce a scan issue, not a revision.
++
++### 2.2a RevisionObservation
++
++One row per scan that saw a file *(contract I5)*. History lives here, not in duplicated revisions.
++
++Fields:
++- `observation_id`;
++- `run_id` (the `ingest` AnalysisRun, §8);
++- `document_id`, `revision_id`;
++- `observed_path`;
++- `source_modified_at`;
++- `observed_at`.
++
++### 2.2b ContinuityHypothesis and DocumentContinuity
++
++A `ContinuityHypothesis` is a candidate link between an earlier and a later document (DEC-001):
++- `hypothesis_id`;
++- `from_document_id`, `to_document_id`;
++- `kind` (`rename`, `revival`, `path_reuse`, `move_and_edit`);
++- `basis` (a set of `path_match`, `hash_match_revision(revision_id)`, `partial_content_similarity`);
++- `rank` (`low`, `medium`, `high`);
++- `review_state` (`unreviewed`, `accepted`, `rejected`, `needs_more_evidence`);
++- `provenance` (run and the rule that proposed it).
++
++A `DocumentContinuity` is the human judgement that accepts one. It links the two `DocumentId`s and never merges them. A rejection is stored as well and keeps the same hypothesis from resurfacing. Milestone 0 never produces `move_and_edit`, because no similarity measure is configured (DEC-002).
++
++### 2.3 ParsedBlock
++
++A loss-aware structural unit. Blocks form a tree whose top level covers every byte of the file; content that cannot be parsed is an explicit `unparsed` block with a diagnostic *(contract B2–B4)*.
++
++Fields:
++- `block_id`;
++- `revision_id`;
++- `parent_block_id`;
++- `block_type` (preamble, frontmatter, heading, paragraph, list item, quote, code, thematic break, blank, unparsed; inline children: wikilink, embed, tag, block reference; table cell is reserved for later);
++- `ordinal`;
++- `heading_level`;
++- `raw_text` (optional cache; must equal the decoded text of the span);
++- `raw_start`, `raw_end` — half-open byte span in the raw file bytes;
++- `metadata_json`.
++
++Offsets are raw file bytes (contract §2). The decoded text (raw minus BOM, no normalization, no line-ending conversion) and any normalized view are derived, and a derived view carries an offset map back to decoded text. Keep tests for Persian combining characters, ZWNJ, emoji, and mixed scripts. Obsidian syntax inside `code` and `unparsed` blocks is never interpreted.
++
++### 2.4 Entity
++
++A canonical analytical concept, not necessarily a person.
++
++Fields:
++- `entity_id`;
++- `entity_type` (character, person, place, organization, object, event, concept, motif, document-world, unknown);
++- `canonical_label`;
++- `description`;
++- `created_by` (system/user/import);
++- `review_state`;
++- `created_at`, `updated_at`.
++
++Entity identity can remain unresolved. Do not force every mention into a canonical entity.
++
++### 2.5 Mention
++
++A source-grounded occurrence of a possible entity.
++
++Fields:
++- `mention_id`;
++- `revision_id`;
++- `block_id`;
++- `surface_form`;
++- `normalized_form`;
++- `raw_start`, `raw_end`;
++- `mention_type`;
++- `extractor_id`;
++- `confidence`.
++
++A mention may link to zero, one, or several entity candidates. A mention is never turned into a claim or entity by mutation; a claim is a separate record whose evidence includes the mention's span *(contract K2)*.
++
++### 2.6 EntityLabel / AliasCandidate
++
++Store labels separately from the entity record.
++
++Fields:
++- `label_id`;
++- `entity_id` (nullable while unresolved);
++- `surface_form`;
++- `normalized_form`;
++- `language`;
++- `label_kind` (canonical, alias, transliteration, title, former_name, nickname, spelling_variant);
++- `valid_from`, `valid_to`;
++- `provenance_id`;
++- `review_state`.
++
++A possible alias between two entities should be a candidate relation, not a destructive merge. Support identity hypotheses that can later be accepted, rejected, or scoped to a particular narrative period or point of view.
++
++## 3. Relations
++
++### 3.1 RelationCandidate
++
++A typed assertion between subjects and objects.
++
++Fields:
++- `relation_id`;
++- `subject_id`;
++- `predicate`;
++- `object_id` (nullable for qualified or unresolved targets);
++- `polarity` (positive, negative, uncertain);
++- `modality` (asserted, possible, desired, feared, denied, hypothetical);
++- `valid_time_start`, `valid_time_end`;
++- `narrative_time_start`, `narrative_time_end`;
++- `source_perspective` (narrator/speaker/entity/unknown);
++- `provenance_id`;
++- `confidence`;
++- `review_state`;
++- `supersedes_relation_id`.
++
++Examples:
++- `KNOWS`;
++- `RELATED_TO`;
++- `WORKS_FOR`;
++- `LOCATED_AT`;
++- `PARTICIPATED_IN`;
++- `OWNS`;
++- `SEEKS`;
++- `OPPOSES`;
++- `CAUSES_CANDIDATE`;
++- `IDENTITY_CANDIDATE`;
++- `CONTRADICTS`.
++
++Use a controlled predicate registry. User-defined predicates should include a description and directionality semantics.
++
++### 3.2 Evidence
++
++Evidence is a first-class record and can support or challenge a claim. It is an ordered set of **exact raw fragments** of one immutable revision, plus a display-only hull *(contract E1, M6; DEC-003)*.
++
++Fields:
++- `evidence_id`;
++- `revision_id`;
++- `block_id` (optional and informational: the hull may span several blocks);
++- `evidence_role` (support, counterevidence, context, source_link);
++- `fidelity` (`exact` or `collapsed`: the weakest segment touched when the evidence came from a derived view; synthetic text can never be evidence);
++- `view_id` (nullable: the derived view the evidence came from);
++- `hull_start`, `hull_end` (display and context only; never evidence by itself);
++- `created_at`.
++
++Fragments: `evidence_fragment(evidence_id, ordinal, raw_start, raw_end, quoted_text)`. Fragments are non-empty, sorted, disjoint, and not touching (touching ranges are merged). `quoted_text` is an optional cached excerpt per fragment and must equal the decoded text of that fragment *(contract E2)*.
++
++A relation can have multiple supporting and counter-evidence records. Evidence must point to a specific immutable revision.
++
++### 3.3 Provenance
++
++Describes how a claim entered the system.
++
++Recommended provenance kinds:
++- `explicit` — directly represented by source structure or an unambiguous textual statement;
++- `inferred` — produced by a rule or reasoning pipeline;
++- `statistical` — suggested by frequency, clustering, co-occurrence, or distributional signal;
++- `model_generated` — proposed by an LLM;
++- `user_confirmed` — explicitly accepted or authored by the user;
++- `imported` — supplied by an external structured source.
++
++Fields:
++- `provenance_id`;
++- `kind`;
++- `producer_id`;
++- `producer_version`;
++- `model_provider`, `model_name`, `model_version` (nullable);
++- `configuration_hash`;
++- `run_id`;
++- `created_at`;
++- `explanation`.
++
++Do not conflate provenance kind with confidence. A low-confidence explicit extraction and a high-confidence model candidate are still different kinds of claims.
++
++## 4. Review state
++
++Suggested lifecycle:
++- `unreviewed`;
++- `accepted`;
++- `rejected`;
++- `needs_more_evidence`;
++- `superseded`;
++- `disputed`.
++
++A user correction should preserve the earlier candidate and record the decision that superseded it. Avoid destructive updates that erase why the engine originally proposed a result. Continuity hypotheses (2.2b) use the subset `unreviewed`, `accepted`, `rejected`, `needs_more_evidence`.
++
++## 5. Events and time
++
++Narrative corpora often contain multiple timelines:
++- publication/authoring time;
++- document chronology;
++- story-world time;
++- narrated/revealed order;
++- uncertain or disputed time.
++
++Model time with explicit dimensions rather than one universal timestamp.
++
++### Event
++
++Fields:
++- `event_id`;
++- `event_type`;
++- `label`;
++- `description`;
++- `time_expression`;
++- `time_start`, `time_end`;
++- `time_precision` (exact, day, month, year, relative, approximate, unknown);
++- `timeline_id`;
++- `provenance_id`;
++- `review_state`.
++
++### EventParticipant
++
++Join table linking entities to events with roles:
++- actor;
++- target;
++- witness;
++- narrator;
++- location;
++- object;
++- beneficiary;
++- unknown.
++
++Causal links should be separate hypotheses with evidence. Temporal precedence alone must not create causality.
++
++## 6. Motifs and patterns
++
++A motif may be lexical, visual, symbolic, situational, or structural.
++
++Suggested records:
++- `motif`;
++- `motif_occurrence`;
++- `pattern_candidate`;
++- `pattern_member`;
++- `pattern_evidence`.
++
++A pattern candidate should state its detection basis: repeated phrase, semantic cluster, parallel scene structure, recurring object, role inversion, mirrored event, or another explicit pattern type.
++
++## 7. Contradictions and unreliable narration
++
++Contradiction detection must not assume one of two claims is false. Store both claims and a conflict candidate.
++
++Fields:
++- `conflict_id`;
++- `claim_a_id`;
++- `claim_b_id`;
++- `conflict_type` (direct, temporal, perspective, identity, numeric, location, semantic);
++- `explanation`;
++- `resolution_state`;
++- `provenance_id`.
++
++Possible explanations include:
++- different narrators;
++- unreliable narrator;
++- alias or identity shift;
++- retcon/version change;
++- different story-world timelines;
++- deliberate ambiguity;
++- actual continuity error;
++- extraction error.
++
++The system should surface alternatives rather than auto-resolve literary ambiguity.
++
++## 8. Discovery runs
++
++Every analysis execution should be reproducible.
++
++### AnalysisRun
++
++Fields:
++- `run_id`;
++- `run_type` (ingest, extraction, guided_discovery, autonomous_discovery, reindex);
++- `scope`;
++- `pipeline_version`;
++- `configuration_hash`;
++- `started_at`, `completed_at`;
++- `status`;
++- `diagnostics_json`.
++
++### DiscoveryCandidate
++
++Fields:
++- `candidate_id`;
++- `run_id`;
++- `candidate_type`;
++- `title`;
++- `summary`;
++- `rationale`;
++- `confidence`;
++- `review_state`;
++- `created_at`.
++
++Join candidates to the relevant entities, documents, relations, and evidence. A discovery card without inspectable evidence is not a valid result.
++
++## 9. SQLite implementation notes
++
++- Use foreign keys and enable `PRAGMA foreign_keys = ON`.
++- Use migrations from the first schema version.
++- Prefer explicit relational tables for core concepts; reserve JSON for flexible metadata and extractor payloads.
++- Index common lookup paths: document/revision, entity labels, mention normalized form, relation subject/object/predicate, evidence revision/block, review state.
++- Use transactions to persist a candidate and its provenance/evidence atomically; persist a revision and its complete block set in one transaction *(contract P3)*.
++- Use immutable revision and evidence references.
++- Store timestamps in UTC; preserve source-local date/time expressions separately.
++- Use UUIDs or another stable ID strategy consistently.
++- Do not store the only copy of a source excerpt in a mutable cache without a revision reference.
++- Store offsets as `INTEGER` raw byte offsets only; never UTF-16 or other UI positions.
++- Keep the raw bytes of every revision in a content-addressed blob store keyed by `content_hash`; the database holds the reference.
++- Add a unique constraint on `(document_id, content_hash)` for revisions.
++- Keep the database outside every configured vault root *(contract R2)*.
++
++## 10. Graph projection
++
++Graph nodes and edges are read models built from accepted facts and selected candidate states.
++
++A graph edge should expose:
++- predicate;
++- provenance kind;
++- confidence;
++- review state;
++- temporal scope;
++- evidence count;
++- source documents;
++- whether it is contested.
++
++The graph UI must allow hiding inferred edges, showing only explicit links, or isolating user-confirmed relations. Graph layout must never imply certainty that the underlying data does not possess.
+diff --git a/docs/README.md b/docs/README.md
+index 9e84b40..f042c32 100644
+--- a/docs/README.md
++++ b/docs/README.md
+@@ -1,18 +1,15 @@
+ # docs
+ 
+-Canonical design documents live here, in git.
++Canonical design documents live here, in git. The Dropbox folder `Narrative-Intelligence-Engine` is a snapshot of this directory.
+ 
+-Copy these from the Dropbox folder `Narrative-Intelligence-Engine` into this directory:
+-
+-| Dropbox file | Place it as |
++| File | Purpose |
+ |---|---|
+-| `README.md` | `docs/overview.md` |
+-| `ARCHITECTURE.md` | `docs/ARCHITECTURE.md` |
+-| `DATA_MODEL.md` | `docs/DATA_MODEL.md` |
+-| `SEARCH_DESIGN.md` | `docs/SEARCH_DESIGN.md` |
+-| `ROADMAP.md` | `docs/ROADMAP.md` |
+-| `SOURCE_CONTRACT.md` | `docs/SOURCE_CONTRACT.md` |
+-| `DECISIONS.md` | `docs/decisions/DEC-001.md` |
++| `overview.md` | Project overview (the original README) |
++| `ARCHITECTURE.md` | Components, data flow, crate boundaries |
++| `DATA_MODEL.md` | Logical schema and provenance model |
++| `SOURCE_CONTRACT.md` | Source integrity, offsets, identity, evidence; test register |
++| `decisions/` | Append-only decision log, one file per decision |
++| `reviews/` | Implementation reviews and their resolutions |
++| `SEARCH_DESIGN.md`, `ROADMAP.md` | Not yet in git. Copy them unchanged from the Dropbox folder |
+ 
+ Decision log rule: one file per decision, append-only. A new decision supersedes an old one by reference, never by editing it.
+-From now on the git copy is the canonical one; the Dropbox copies are a snapshot.
+diff --git a/docs/overview.md b/docs/overview.md
+new file mode 100644
+index 0000000..7b3215a
+--- /dev/null
++++ b/docs/overview.md
+@@ -0,0 +1,180 @@
++# Narrative Intelligence Engine
++### A local-first engine for discovering structure across a body of text
++
++> **Project status:** Architecture, with Milestone 0 (source integrity) in progress  
++> **Primary language:** Rust  
++> **Initial corpus:** Obsidian vaults and plain Markdown/text  
++> **Operating principle:** Every meaningful claim must be traceable to evidence.
++
++> Where this document and `SOURCE_CONTRACT.md` disagree about source fidelity, offsets, document identity, or evidence, the contract wins.
++
++---
++
++## 1. What this project is
++
++Narrative Intelligence Engine (NIE) is an independent, local-first system for analysing relationships and patterns across one or many texts. It is designed to work especially well with long-running fictional worlds, linked short stories, research notes, and large personal knowledge bases.
++
++NIE is not merely a backlink visualiser, tag browser, or semantic search box. Its purpose is to discover and help inspect the *latent structure* of a corpus:
++
++- entities, aliases, names, identities, and identity uncertainty;
++- explicit and inferred relationships between entities, events, places, documents, and concepts;
++- causal chains, temporal order, parallel events, and narrative dependencies;
++- recurring motifs, symbols, phrases, objects, and thematic patterns;
++- character and concept evolution across documents and versions;
++- contradictions, unreliable accounts, missing links, and unresolved questions;
++- structures that the user did not explicitly annotate but that may be worth investigating.
++
++The system must distinguish what a text **says**, what the engine **infers**, what a statistical method **suggests**, and what a human reviewer **confirms**.
++
++## 2. Product principles
++
++1. **Evidence before assertion.** A relation without source evidence is not a trusted result.
++2. **Inference is not fact.** Every result carries provenance, confidence, and review state.
++3. **Preserve the source.** The original vault is read-only by default. Analysis data lives separately.
++4. **Local-first.** The corpus, indexes, and analysis database remain on the user's machine unless the user explicitly configures an external service.
++5. **Model independence.** LLMs can assist extraction and interpretation, but the core system must remain useful without one.
++6. **Incremental by design.** Reanalyse changed documents, not the entire vault, whenever dependencies allow.
++7. **Inspectable discovery.** Autonomous findings must be explainable, reproducible, dismissible, and reviewable.
++8. **Obsidian-aware, not Obsidian-dependent.** Obsidian syntax is a supported input format, not a required runtime.
++
++## 3. Initial scope
++
++### Inputs
++
++- Obsidian vault folders;
++- Markdown files (`.md`);
++- plain text files (`.txt`) — *scope still open: plain text has no Markdown structure, so a paragraph-only parser must be specified before it is enabled (SOURCE_CONTRACT §13, item 15)*;
++- frontmatter, tags, aliases, `[[wikilinks]]`, headings, block references, and user-authored metadata;
++- optional user-defined rules and guided discovery questions.
++
++### Outputs
++
++- searchable corpus index;
++- structured entities, mentions, relations, events, motifs, and evidence spans;
++- candidate discoveries with confidence and provenance;
++- graph views that represent typed, weighted, time-aware relationships;
++- document and entity timelines;
++- contradiction and unresolved-question worklists;
++- machine-readable exports and a local API.
++
++### Explicit non-goals for the first release
++
++- editing or reorganising source notes automatically;
++- replacing Obsidian;
++- treating an LLM response as ground truth;
++- building a general-purpose web crawler;
++- requiring a cloud account or hosted database;
++- promising perfect literary interpretation or fully automatic identity resolution.
++
++## 4. Architecture at a glance
++
++```text
++Obsidian Vault / Markdown / Text
++              |
++       Vault Scanner
++              |
++     Parser + Normalizer
++              |
++       Document Store
++          /       \
++  Full-text Index  Structural Extraction
++   (Tantivy)       (mentions, links, metadata)
++          \       /
++       Narrative Analysis
++   entities / relations / events
++   motifs / timelines / conflicts
++              |
++       Evidence & Provenance
++              |
++      SQLite Analysis Store
++              |
++       Discovery Engine
++   guided + autonomous candidates
++              |
++       Graph / Timeline / UI
++              |
++        Local Axum API
++```
++
++**Core technology choices**
++
++| Concern | Initial choice | Rationale |
++|---|---|---|
++| Language | Rust | Reliability, performance, deployable local binary |
++| Full-text search | Tantivy | Embedded Lucene-like indexing without a separate search server |
++| Structured persistence | SQLite | Portable, transactional, easy to back up |
++| API | Axum | Async local HTTP API with a small operational footprint |
++| Parsing | Rust Markdown/frontmatter libraries behind adapters | Keep parsing replaceable and testable |
++| LLM integration | Provider adapter; Ollama first | Optional assistance without model lock-in |
++| Graph computation | Domain-specific Rust graph layer | Typed relations, provenance, temporal edges |
++| UI | Local web UI | Fast iteration; API remains independently usable |
++
++Tantivy is not a drop-in replacement for the entire Elasticsearch platform. It is the more appropriate starting point for NIE's embedded full-text retrieval needs. Distributed clustering, server-side administration, and Elasticsearch's broader ecosystem are not initial requirements.
++
++## 5. Repository shape
++
++Start with a small number of crates and split only when boundaries become real. Milestone 0 has three library crates plus a CLI (SOURCE_CONTRACT §10):
++
++```text
++narrative-intelligence-engine/
++├── Cargo.toml                 # workspace
++├── README.md
++├── crates/
++│   ├── nie-domain/            # IDs, hashes, source and span types, offset maps, evidence, invariants  [exists]
++│   ├── nie-ingest/            # vault scan, parsing, identity matching                                 [Milestone 0, step B]
++│   ├── nie-storage/           # SQLite, migrations, blob store                                         [Milestone 0, step C]
++│   └── nie-cli/               # composition root                                                       [Milestone 0, step C]
++└── docs/
++    ├── overview.md
++    ├── ARCHITECTURE.md
++    ├── DATA_MODEL.md
++    ├── SEARCH_DESIGN.md
++    ├── ROADMAP.md
++    ├── SOURCE_CONTRACT.md
++    ├── decisions/             # append-only decision log, one file per decision
++    └── reviews/
++```
++
++Deferred until their milestone needs them: `nie-index` (Tantivy), `nie-analysis` (entities, relations, events, motifs), `nie-discovery` (guided/autonomous candidate generation), `nie-graph` (graph queries and projections), `nie-api` (Axum endpoints), plus `ui/`, `migrations/`, `config/`, and file-based `fixtures/`.
++
++Do not create all crates as empty shells on day one. The first vertical slice should prove scanning, parsing, indexing, evidence storage, and a query end to end.
++
++## 6. The most important domain distinction
++
++NIE must store at least four different kinds of knowledge:
++
++- **Source assertion:** a statement or link explicitly present in a document.
++- **Extracted observation:** a mention, date, place, speaker cue, or structural feature detected by deterministic parsing.
++- **Inference candidate:** a possible relation, identity, cause, motif, or pattern proposed by rules, statistics, or a model.
++- **Human judgement:** accepted, rejected, corrected, or annotated by the user.
++
++These must never collapse into one undifferentiated graph edge. (SOURCE_CONTRACT §12 fixes the boundaries between them.)
++
++## 7. First milestone
++
++The first milestone is not “AI understands the whole vault.” It is:
++
++1. scan one vault without modifying it;
++2. parse Markdown and Obsidian structure while preserving source offsets;
++3. index text in Tantivy;
++4. store documents, revisions, mentions, and evidence in SQLite;
++5. expose search and document/evidence APIs;
++6. show a minimal UI that opens a result at its source passage.
++
++Only after this foundation is reliable should NIE begin proposing complex narrative relations.
++
++**Milestone 0 (Source Integrity)** is the reliable prefix of this list: items 1 and 2, plus the storage and evidence foundation of item 4, driven from a CLI. Tantivy, the API, and the UI follow it. Milestone 0 is defined by SOURCE_CONTRACT.md and proceeds in steps: A (`nie-domain`, done), B (`nie-ingest`), C (`nie-storage` and `nie-cli`).
++
++## 8. Success criteria
++
++A useful first release should let a user answer questions such as:
++
++- Where does this character, alias, object, or phrase appear?
++- Which documents explicitly connect these two entities?
++- Which possible connections are inferred rather than stated?
++- What evidence supports this candidate?
++- How does a character or concept change across the corpus?
++- Which apparent contradictions may be explained by unreliable narration, different time periods, or aliasing?
++- What new pattern has the engine found, and why should I inspect it?
++
++A result is successful when it helps the user see something meaningful *and* lets the user verify why the system proposed it.
+-- 
+2.43.0
+

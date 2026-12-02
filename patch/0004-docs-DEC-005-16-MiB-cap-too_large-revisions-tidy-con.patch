@@ -1,0 +1,123 @@
+From 4455f2cb09f4cddbdc3dc04b75f5955ff60aef46 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 2 Dec 2026 08:11:25 +0000
+Subject: [PATCH 4/4] =?UTF-8?q?docs:=20DEC-005=20(16=20MiB=20cap,=20too=5F?=
+ =?UTF-8?q?large=20revisions);=20tidy=20contract=20=C2=A713=20numbering?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ docs/ARCHITECTURE.md      |  2 +-
+ docs/DATA_MODEL.md        |  6 +++---
+ docs/SOURCE_CONTRACT.md   |  9 ++++++---
+ docs/decisions/DEC-005.md | 15 +++++++++++++++
+ 4 files changed, 25 insertions(+), 7 deletions(-)
+ create mode 100644 docs/decisions/DEC-005.md
+
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+index 2a64519..fd83ef2 100644
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -32,7 +32,7 @@ Responsibilities:
+ - include/exclude paths and file types;
+ - identify files using canonical paths and **raw-byte content hashes** (BLAKE3);
+ - detect additions, modifications, renames, and deletions under the identity rules of contract §5.3 (DEC-001, DEC-002);
+-- apply a per-file size cap (Milestone 0: 16 MiB; a larger file is reported as `too_large`, never silently skipped);
++- apply a per-file size cap (Milestone 0: 16 MiB; a larger file is hashed by streaming and recorded as a `too_large` revision with a diagnostic, never read whole and never silently skipped);
+ - avoid following symlinks outside approved roots (the stricter Milestone 0 policy is an open decision, contract §13 item 16);
+ - record scan checkpoints.
+ 
+diff --git a/docs/DATA_MODEL.md b/docs/DATA_MODEL.md
+index 24f19cc..45a09a9 100644
+--- a/docs/DATA_MODEL.md
++++ b/docs/DATA_MODEL.md
+@@ -62,16 +62,16 @@ Fields:
+ - `document_id`;
+ - `content_hash` — over the **raw bytes**; `content_hash_algo` is stored beside it (`blake3-256`);
+ - `byte_length` (raw length);
+-- `raw_blob_ref` — the exact bytes in NIE's own content-addressed blob store, so reconstruction survives deletion of the source file *(contract R3)*;
++- `raw_blob_ref` — the exact bytes in NIE's own content-addressed blob store, so reconstruction survives deletion of the source file *(contract R3)*; null only for `too_large` revisions;
+ - `encoding` (`utf-8` in Milestone 0);
+ - `bom_len` (0 or 3);
+-- `decode_status` (`decoded`, `undecodable`, `binary_suspect`) — an undecodable file still gets a revision and a blob, but no blocks;
++- `decode_status` (`decoded`, `undecodable`, `binary_suspect`, `too_large`) — an undecodable or binary-suspect file still gets a revision and a blob, but no blocks; a `too_large` revision has a streamed hash and length but no blob and no blocks *(contract D7)*;
+ - `source_modified_at`;
+ - `ingested_at`;
+ - `parser_version`;
+ - `normalizer_version`.
+ 
+-A revision is immutable. Reprocessing under a new parser/configuration should be represented by a processing run, not by rewriting the source revision. A document has at most one revision per `content_hash`: content that returns to bytes seen before re-activates the existing revision instead of creating a duplicate *(contract I4)*. Files above the size cap (Milestone 0: 16 MiB) produce a scan issue, not a revision.
++A revision is immutable. Reprocessing under a new parser/configuration should be represented by a processing run, not by rewriting the source revision. A document has at most one revision per `content_hash`: content that returns to bytes seen before re-activates the existing revision instead of creating a duplicate *(contract I4)*. The size cap is 16 MiB in Milestone 0 (DEC-005).
+ 
+ ### 2.2a RevisionObservation
+ 
+diff --git a/docs/SOURCE_CONTRACT.md b/docs/SOURCE_CONTRACT.md
+index e79bcb2..d98d93a 100644
+--- a/docs/SOURCE_CONTRACT.md
++++ b/docs/SOURCE_CONTRACT.md
+@@ -82,6 +82,7 @@ Three plausible units give three different numbers for the same text. Only one i
+ - **D4.** Line endings are preserved byte for byte at every layer up to Derived Views. CRLF, LF, and a lone CR all remain as read. Normalizing line endings is a Derived View operation only.
+ - **D5.** UTF-16 and other encodings are out of scope. A file with a UTF-16 BOM is `undecodable` with a specific diagnostic, not silently converted.
+ - **D6.** Embedded NUL bytes: a file containing `0x00` is classified `binary_suspect` and is not parsed in Milestone 0.
++- **D7.** A file larger than the size cap (Milestone 0: 16 MiB) is never read into memory whole and never silently skipped. It receives a revision with `status = too_large`, whose `content_hash` and `byte_length` are computed by streaming the raw bytes, plus a diagnostic. It has no stored blob, no decoding, and no blocks. It still counts as observed present, so it keeps its identity and is not tombstoned (DEC-005).
+ 
+ Keeping Decoded = Raw minus BOM is deliberate. It keeps the exact-reconstruction guarantee trivial and pushes every non-trivial mapping into explicitly marked Derived Views.
+ 
+@@ -170,7 +171,7 @@ The accepted identity procedure is defined by [DEC-001](decisions/DEC-001.md) an
+ 
+ - **R1.** The vault is never modified. The scanner opens files read-only and the ingest crate exposes no write operation on vault paths.
+ - **R2.** NIE's analysis data lives in a location outside every configured vault root. Configuration that points the database inside a vault root is rejected.
+-- **R3.** To make **exact reconstruction** possible after the original file changes or is deleted, the Raw Source of each revision is stored in NIE's own store (a content-addressed blob keyed by `content_hash`). Reconstruction reads that blob, never the vault.
++- **R3.** To make **exact reconstruction** possible after the original file changes or is deleted, the Raw Source of each revision is stored in NIE's own store (a content-addressed blob keyed by `content_hash`). Reconstruction reads that blob, never the vault. `too_large` revisions (D7) have no blob and cannot be reconstructed; they are the one documented exception.
+ - **R4.** Symlinks are not followed outside configured roots. Paths are canonicalized once, at scan time.
+ 
+ ## 9. Idempotence
+@@ -211,6 +212,7 @@ Every row below must map to at least one test that fails when the invariant is b
+ | D2/D3 | BOM recorded, Decoded = Raw − BOM | `bom_shifts_decoded_offsets_exactly` | `bom_utf8` | ✅ |
+ | D4 | CRLF/LF/CR preserved | `line_endings_survive_roundtrip` | `crlf`, `lf`, `mixed_eol`, `lone_cr` | ✅ |
+ | D6 | NUL bytes flagged | `nul_bytes_mark_binary_suspect` | `nul_inside` | ✅ |
++| D7 | Oversized files get a `too_large` revision, no blob, no parse | `oversized_file_gets_too_large_revision_without_blob` | generated oversize file | ⏳ |
+ | M1 | Offset map covers its view, no overlap | `offsetmap_is_total_and_sorted` | property test | ✅ |
+ | M2 | Derived→Decoded returns covering ranges | `collapsed_mapping_covers_all_sources` | `arabic_yeh_kaf`, `digits_mixed` | ✅ |
+ | M2/Exact | Exact mappings are content-verified and single-range | `exact_mapping_rejects_content_mismatch_and_multiple_ranges` | ASCII, Persian, discontiguous-source fixture | ✅ |
+@@ -283,12 +285,13 @@ These are the choices made in this draft that deserve explicit approval or chang
+ 8. **Raw bytes stored in NIE's own blob store** for exact reconstruction (R3). This costs disk space (roughly the vault's size per distinct revision) and buys independence from the vault.
+ 9. **No grapheme-alignment guarantee** (S5).
+ 10. **Three library crates plus a CLI binary** (§10).
+-11. **Maximum file size** for Milestone 0 is not decided here. A limit is needed before the first scan of a real vault.
++11. **Maximum file size: 16 MiB** — a guard, not a practical limit; oversized files get a `too_large` revision (D7). Resolved by DEC-005.
+ 12. **Concepts complete, schema staged:** §12 fixes the conceptual boundaries now, and database tables for them arrive with the milestone that needs them.
+ 
+-Resolved by the append-only decision log: items **6** and **7** (DEC-001, DEC-002), **13** and **14** (DEC-003, DEC-004). The contract text above is the consolidated current wording; DEC-001 and DEC-002 remain the authoritative decision records.
+ 13. **Evidence stores exact raw fragments plus a display hull** — resolved by DEC-003.
+ 14. **Exact is content-verified and single-range; offset maps, mapped results and derived spans are bound to their source** — resolved by DEC-004.
+ 15. **Open: file types in scope.** The overview promises `.md` and `.txt`; the Milestone 0 scanner design reads `.md` only. Plain text has no Markdown structure, so a `.txt` parser (paragraph-only) must be specified before it is enabled.
+ 16. **Open: symlink policy.** ARCHITECTURE §2.1 says symlinks outside approved roots are not followed. The Milestone 0 scanner proposal is stricter: never follow symlinks, record them as skipped entries. Needs a decision before Step B.
+ 17. **Open: where normalization lives.** ARCHITECTURE assigns it to `nie-ingest`; this contract treats its outputs as derived views over `nie-domain` types. A separate crate may be justified once normalization exists.
++
++Resolved by the append-only decision log: items **6** and **7** (DEC-001, DEC-002), **11** (DEC-005), **13** and **14** (DEC-003, DEC-004). The contract text above is the consolidated current wording; the DEC files remain the authoritative decision records.
+diff --git a/docs/decisions/DEC-005.md b/docs/decisions/DEC-005.md
+new file mode 100644
+index 0000000..32db4d8
+--- /dev/null
++++ b/docs/decisions/DEC-005.md
+@@ -0,0 +1,15 @@
++# DEC-005 — File size cap: 16 MiB, oversized files recorded as `too_large`
++
++**Status:** accepted  
++**Resolves:** SOURCE_CONTRACT §13, item 11
++
++## Decision
++
++1. The Milestone 0 size cap is **16 MiB**. It is a safety guard: typical vault notes are a few kilobytes, so reading a file in chunks is not required for normal operation.
++2. A file above the cap is **not read into memory whole** and **not silently skipped**. It receives a revision with `status = too_large`, with `content_hash` and `byte_length` computed by streaming the raw bytes, plus a diagnostic.
++3. Such a revision has no blob, no decoding, and no blocks. It still counts as observed present, so its document keeps its identity and is not tombstoned; revert and rename detection keep working because the hash exists.
++4. `too_large` revisions cannot be reconstructed from NIE's blob store (R3); this is the single documented exception.
++
++## Tests
++
++`oversized_file_gets_too_large_revision_without_blob` (planned, Milestone 0 step B).
+-- 
+2.43.0
+

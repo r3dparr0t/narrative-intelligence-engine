@@ -60,6 +60,10 @@ space!(
 pub struct Span<S: Space> {
     start: u64,
     end: u64,
+    /// Identity of the object that minted the span. Always 0 for raw and decoded spans;
+    /// for derived spans it is the id of the [`OffsetMap`](crate::OffsetMap) that minted
+    /// them, so a span from one view cannot be applied to another (contract M7).
+    origin: u64,
     _space: PhantomData<fn() -> S>,
 }
 
@@ -73,14 +77,25 @@ pub type DerivedSpan = Span<Derived>;
 impl<S: Space> Span<S> {
     /// Crate-private: only owners of a coordinate space may mint spans.
     pub(crate) fn new(start: u64, end: u64) -> Result<Self, SpanError> {
+        Self::with_origin(start, end, 0)
+    }
+
+    /// Crate-private: mint a span that remembers which object created it.
+    pub(crate) fn with_origin(start: u64, end: u64, origin: u64) -> Result<Self, SpanError> {
         if start > end {
             return Err(SpanError::Reversed { start, end });
         }
         Ok(Self {
             start,
             end,
+            origin,
             _space: PhantomData,
         })
+    }
+
+    /// Crate-private: identity of the minting object (see the `origin` field).
+    pub(crate) fn origin(&self) -> u64 {
+        self.origin
     }
 
     /// Inclusive start offset.
@@ -112,7 +127,7 @@ impl<S: Space> Clone for Span<S> {
 impl<S: Space> Copy for Span<S> {}
 impl<S: Space> PartialEq for Span<S> {
     fn eq(&self, other: &Self) -> bool {
-        self.start == other.start && self.end == other.end
+        self.start == other.start && self.end == other.end && self.origin == other.origin
     }
 }
 impl<S: Space> Eq for Span<S> {}
@@ -120,6 +135,7 @@ impl<S: Space> Hash for Span<S> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.start.hash(state);
         self.end.hash(state);
+        self.origin.hash(state);
     }
 }
 impl<S: Space> fmt::Debug for Span<S> {
