@@ -1,0 +1,12 @@
+[package]
+name = "nie-ingest"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nie-domain = { path = "../nie-domain" }
+thiserror = "1"
+
+[dev-dependencies]
+tempfile = "3"
