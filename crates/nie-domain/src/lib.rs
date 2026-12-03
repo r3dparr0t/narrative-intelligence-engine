@@ -17,16 +17,28 @@
 
 #![forbid(unsafe_code)]
 
+mod block;
+mod continuity;
 mod evidence;
 mod hash;
 mod ids;
 mod offset_map;
 mod source;
 mod span;
+mod vault_path;
 
+pub use block::{
+    Block, BlockKind, BlockTree, BlockTreeError, Diagnostic, DiagnosticKind, FrontmatterField,
+    FrontmatterValue, ParsedDocument, UnparsedReason, WikiTarget,
+};
+pub use continuity::{
+    ContinuityBasis, ContinuityError, ContinuityHypothesis, ContinuityKind, ContinuityRank,
+    ReviewState,
+};
 pub use evidence::{EvidenceError, EvidenceFragments};
 pub use hash::{ContentHash, HashAlgo};
-pub use ids::{DocumentId, RevisionId};
+pub use ids::{DocumentId, RevisionId, SourceRootId};
 pub use offset_map::{Fidelity, MappedSource, OffsetMap, OffsetMapError, SegmentSpec};
 pub use source::{DecodeError, DecodeFailure, DecodedSource, RawSource};
 pub use span::{Decoded, DecodedSpan, Derived, DerivedSpan, Raw, RawSpan, Space, Span, SpanError};
+pub use vault_path::{VaultPath, VaultPathError};

@@ -43,3 +43,8 @@ id_type!(
     /// Identity of one distinct byte content observed for a document. Immutable.
     RevisionId
 );
+id_type!(
+    /// Identity of a configured source root (a vault folder). Paths are stored relative to
+    /// it, so moving the folder on disk does not change any document's identity.
+    SourceRootId
+);
