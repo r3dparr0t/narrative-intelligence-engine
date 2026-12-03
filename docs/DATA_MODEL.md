@@ -42,8 +42,9 @@ Represents a logical source file across its life.
 
 Suggested fields:
 - `document_id` — stable NIE UUID;
+- `source_root_id` — the configured root the document lives under;
 - `source_uri` — connector-specific source identifier;
-- `current_path`;
+- `current_path` — relative to the root, UTF-8, `/`-separated, not Unicode-normalized, so moving the vault folder on disk changes no identity;
 - `format`;
 - `created_at`, `updated_at`;
 - `active_revision_id`;

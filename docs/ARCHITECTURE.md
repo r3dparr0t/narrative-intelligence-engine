@@ -216,7 +216,7 @@ Milestone 0 uses three library crates plus a CLI binary (contract §10). Depende
 
 | Crate | Owns | Must not own |
 |---|---|---|
-| `nie-domain` | IDs, hashes, `RawSource`/`DecodedSource`, coordinate-space spans, `OffsetMap`, `EvidenceFragments`, revision and block types, invariants | filesystem, SQLite, HTTP, model SDKs, any other NIE crate |
+| `nie-domain` | IDs, hashes, `VaultPath`, `RawSource`/`DecodedSource`, coordinate-space spans, `OffsetMap`, `EvidenceFragments`, `BlockTree`/`ParsedDocument`, `ContinuityHypothesis`, invariants | filesystem, SQLite, HTTP, model SDKs, any other NIE crate |
 | `nie-ingest` | scanning, decoding orchestration, parsing, identity matching | persistence, narrative truth decisions |
 | `nie-storage` | SQLite schema/repositories/migrations, blob store | business interpretation, text parsing, identity decisions |
 | `nie-cli` | wiring and commands (composition root) | domain logic |

@@ -10,9 +10,8 @@ Canonical design documents live here, in git. The Dropbox folder `Narrative-Inte
 | `SOURCE_CONTRACT.md` | Source integrity, offsets, identity, evidence; test register |
 | `decisions/` | Append-only decision log, one file per decision |
 | `decisions/DEC-006.md` | Story identity, membership, merge, split |
+| `decisions/DEC-007.md` | Proposed: block-level story membership and revisions |
 | `reviews/` | Implementation reviews and their resolutions |
 | `SEARCH_DESIGN.md`, `ROADMAP.md` | Not yet in git. Copy them unchanged from the Dropbox folder |
 
 Decision log rule: one file per decision, append-only. A new decision supersedes an old one by reference, never by editing it.
-
-

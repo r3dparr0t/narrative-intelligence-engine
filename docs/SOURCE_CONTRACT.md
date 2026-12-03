@@ -190,7 +190,7 @@ nie-cli      ->  nie-domain, nie-ingest, nie-storage     (composition root)
 
 | Crate | Owns | Must not |
 |---|---|---|
-| `nie-domain` | IDs, `RawSpan`/`DecodedSpan`/`DerivedSpan`, `RawSource`/`DecodedSource`, `OffsetMap`, `EvidenceFragments`, revision and block types, invariant-checking constructors | do I/O, touch SQLite, depend on any other NIE crate, depend on an async runtime |
+| `nie-domain` | IDs, `RawSpan`/`DecodedSpan`/`DerivedSpan`, `RawSource`/`DecodedSource`, `VaultPath`, `OffsetMap`, `EvidenceFragments`, `BlockTree`/`ParsedDocument`, `ContinuityHypothesis`, invariant-checking constructors | do I/O, touch SQLite, depend on any other NIE crate, depend on an async runtime |
 | `nie-ingest` | scanning, decoding, parsing, identity matching | depend on `nie-storage`, depend on SQLite, write to disk |
 | `nie-storage` | SQLite schema, migrations, repositories, blob store | interpret text, parse Markdown, decide identity |
 | `nie-cli` | wiring, commands, configuration | contain domain logic |
@@ -242,7 +242,7 @@ Every row below must map to at least one test that fails when the invariant is b
 | P1 | Unchanged rescan is a no-op | `rescan_unchanged_creates_nothing` | — | ⏳ |
 | P2 | Clean rebuild is content-identical | `clean_scan_is_reproducible` | all fixtures | ⏳ |
 | P3 | Interrupted scan leaves consistent state | `interrupted_scan_is_atomic_per_revision` | fault-injection | ⏳ |
-| C1 | Crate edges are enforced | `forbidden_dependency_edges_fail_build` (domain half exists as `domain_has_no_io_or_nie_dependencies`) | `cargo metadata` | ⏳ ingest/storage edges |
+| C1 | Crate edges are enforced | `domain_has_no_io_or_nie_dependencies`, `ingest_depends_only_on_domain_and_whitelisted_crates` (storage half: `forbidden_dependency_edges_fail_build`) | `cargo metadata` | ✅ domain, ingest; ⏳ storage |
 | C3 | Domain constructors reject invalid values | `compile_fail` doctest on `Span::new`; validating constructors tested per type | — | ✅ |
 | M7 | Derived spans and mapped results are bound to their map and source | `derived_span_from_another_map_is_rejected` | — | ✅ |
 | M6/E1 | Evidence keeps exact fragments; the hull is display-only | `fragments_are_exact_and_the_hull_is_display_only` | gap-in-source fixture | ✅ |
@@ -250,6 +250,21 @@ Every row below must map to at least one test that fails when the invariant is b
 | E1/S4 | Evidence cannot target the preamble or a foreign source | `evidence_cannot_point_into_the_preamble_or_a_foreign_source` | `bom_utf8` | ✅ |
 | E2 | Per-fragment excerpts verify against the source text | `evidence_from_a_raw_span_is_exact` | `persian_basic`, `zwnj_names`, `emoji`, `mixed_script` | ✅ |
 | M2/Exact | Derived ranges must be valid slices of the derived text | `derived_ranges_must_be_valid_slices_of_the_derived_text` | Persian fixture | ✅ |
+| B2 | Block tree top level covers every byte (domain-level validation) | `top_level_must_cover_every_byte` | — | ✅ |
+| B2 | A BOM is its own first Preamble block; Preamble appears nowhere else | `preamble_rules` | `bom_utf8` | ✅ |
+| B3 | Children lie inside the parent, sorted and disjoint | `children_stay_inside_sorted_and_disjoint` | — | ✅ |
+| B5 | Code, unparsed, frontmatter, blank, thematic-break blocks have no children | `code_unparsed_frontmatter_and_friends_never_have_children` | — | ✅ |
+| B3/C3 | Inline blocks only inside text blocks; payload spans stay inside their block; foreign spans rejected | `inline_blocks_only_inside_text_blocks`, `payload_spans_must_lie_inside_their_block`, `spans_from_another_source_are_rejected` | — | ✅ |
+| I1/R4 | Document paths are root-relative, UTF-8, `/`-separated, not normalized | `vault_path_accepts_relative_paths_including_persian_names`, `vault_path_rejects_absolute_empty_and_dot_segments`, `vault_path_does_not_normalize_unicode` | Persian paths | ✅ |
+| I10 | A continuity hypothesis has a basis that fits its kind and starts unreviewed | `hypothesis_basis_must_fit_the_kind`, `hypothesis_starts_unreviewed_and_keeps_its_provenance` | — | ✅ |
+| ST1 | StoryId is stable; label change does not change identity (DEC-006) | `story_label_change_preserves_id` | `story_single_document` | ⏳ |
+| ST2 | Membership role is registered, not free text | `membership_role_must_be_registered` | — | ⏳ |
+| ST3 | One block can be primary in one story and frame in another | `frame_narrative_block_has_two_memberships` | `frame_narrative_blocks` | ⏳ |
+| ST4 | Co-occurrence alone never creates a membership | `co_occurrence_does_not_create_membership` | `document_multi_story` | ⏳ |
+| ST5 | No candidate writes to Story or StoryMembership directly | `candidate_requires_judgement_to_become_membership` | — | ⏳ |
+| ST6/ST7 | Merge preserves both StoryIds and links; unmerge supersedes the link | `merge_preserves_ids_and_creates_link`, `unmerge_supersedes_link_without_rewriting_evidence` | `merge_scenario` | ⏳ |
+| ST8/ST9 | Split keeps the original StoryId on one branch; moved memberships are superseded, not deleted | `split_keeps_original_id_on_primary_branch`, `split_supersedes_moved_memberships` | `split_scenario` | ⏳ |
+| ST10/ST11 | Missing membership is not evidence of absence; document-level membership can be superseded by block-level | `missing_membership_is_not_evidence_of_absence`, `document_membership_superseded_by_block_memberships` | `ambiguous_boundary` | ⏳ |
 
 ### Required fixtures (Persian and Obsidian edge cases)
 
@@ -286,7 +301,7 @@ These are the choices made in this draft that deserve explicit approval or chang
 9. **No grapheme-alignment guarantee** (S5).
 10. **Three library crates plus a CLI binary** (§10).
 11. **Maximum file size: 16 MiB** — a guard, not a practical limit; oversized files get a `too_large` revision (D7). Resolved by DEC-005.
-12. **Concepts complete, schema staged:** §12 fixes the conceptual boundaries now, and database tables for them arrive with the milestone that needs them.
+12. **Concepts complete, schema staged:** §12 fixes the conceptual boundaries now, and database tables for them arrive with the milestone that needs them. Story (DEC-006) follows the same staged approach: its concepts and invariants are decided, its tables arrive later.
 
 13. **Evidence stores exact raw fragments plus a display hull** — resolved by DEC-003.
 14. **Exact is content-verified and single-range; offset maps, mapped results and derived spans are bound to their source** — resolved by DEC-004.
@@ -295,5 +310,3 @@ These are the choices made in this draft that deserve explicit approval or chang
 17. **Open: where normalization lives.** ARCHITECTURE assigns it to `nie-ingest`; this contract treats its outputs as derived views over `nie-domain` types. A separate crate may be justified once normalization exists.
 
 Resolved by the append-only decision log: items **6** and **7** (DEC-001, DEC-002), **11** (DEC-005), **13** and **14** (DEC-003, DEC-004). The contract text above is the consolidated current wording; the DEC files remain the authoritative decision records.
-
-12. **Concepts complete, schema staged:** ... Story is defined in DEC-006 and follows the same staged approach.
