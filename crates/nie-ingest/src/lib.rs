@@ -4,7 +4,9 @@
 //!
 //! This crate reads the filesystem but must not depend on `nie-storage`, SQLite,
 //! or an async runtime (SOURCE_CONTRACT C2). Dependency edges are enforced by
-//! `tests/dependency_edges.rs`.
+//! `tests/dependency_edges.rs`. The shared vocabulary (blocks, spans, continuity
+//! hypotheses, paths) lives in `nie-domain` so storage can persist it without depending
+//! on this crate.
 
 #![forbid(unsafe_code)]
 
@@ -15,11 +17,9 @@ mod scan;
 
 pub use config::{IdentityConfig, ScanConfig};
 pub use identity::{
-    match_identity, ContinuityBasis, ContinuityHypothesis, ContinuityKind, ContinuityRank,
-    DocumentLifecycle, DocumentState, NewDocument, NewRevision, PreviousState, Rename,
-    RevisionObservation, ScanOutcome, Tombstone,
+    match_identity, DocumentLifecycle, IdGenerator, KnownDocument, KnownRevision, NewDocument,
+    NewRevision, PreviousState, ReactivatedRevision, Rename, RevisionObservation, ScanOutcome,
+    Tombstone,
 };
-pub use parser::{
-    parse, BlockKind, DiagnosticKind, ParseDiagnostic, ParsedBlock, ParsedDocument, ParserConfig,
-};
-pub use scan::{scan, FileEntry, ScanError, ScanIssue, ScanResult};
+pub use parser::{parse, ParserConfig};
+pub use scan::{scan, FileContent, FileEntry, ScanError, ScanIssue, ScanResult};
