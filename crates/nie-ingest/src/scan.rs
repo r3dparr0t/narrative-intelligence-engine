@@ -51,12 +51,15 @@ pub fn scan(config: &ScanConfig) -> Result<ScanResult, ScanError> {
             .collect(),
         entries: Vec::new(),
         issues: Vec::new(),
+        unobserved: Vec::new(),
     };
     walker.walk_dir(&root, &[])?;
 
     let Walker {
         mut entries,
         issues,
+        unobserved,
+        extensions,
         ..
     } = walker;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
@@ -65,6 +68,7 @@ pub fn scan(config: &ScanConfig) -> Result<ScanResult, ScanError> {
         source_root_id: config.source_root_id,
         entries,
         issues,
+        coverage: ScanCoverage::new(config.ignore.clone(), extensions, unobserved),
     })
 }
 
@@ -73,6 +77,7 @@ struct Walker<'a> {
     extensions: Vec<String>,
     entries: Vec<FileEntry>,
     issues: Vec<ScanIssue>,
+    unobserved: Vec<UnobservedScope>,
 }
 
 impl Walker<'_> {
@@ -112,6 +117,10 @@ impl Walker<'_> {
             if file_type.is_symlink() {
                 if let Some(path) = self.vault_path(&child_rel) {
                     let target = fs::read_link(entry.path()).unwrap_or_default();
+                    self.unobserved.push(UnobservedScope {
+                        path: path.clone(),
+                        reason: UnobservedReason::Symlink,
+                    });
                     self.issues.push(ScanIssue::SymlinkSkipped { path, target });
                 }
             } else if file_type.is_dir() {
@@ -144,8 +153,16 @@ impl Walker<'_> {
 
     fn unreadable(&mut self, rel: &[String], message: String) {
         if let Some(path) = self.vault_path(rel) {
-            self.issues.push(ScanIssue::Unreadable { path, message });
+            self.mark_unreadable(path, message);
         }
+    }
+
+    fn mark_unreadable(&mut self, path: VaultPath, message: String) {
+        self.unobserved.push(UnobservedScope {
+            path: path.clone(),
+            reason: UnobservedReason::Unreadable,
+        });
+        self.issues.push(ScanIssue::Unreadable { path, message });
     }
 
     /// Build the identity path, reporting (not hiding) a name that cannot form one.
@@ -179,10 +196,7 @@ impl Walker<'_> {
         let mut file = match File::open(path) {
             Ok(file) => file,
             Err(e) => {
-                self.issues.push(ScanIssue::Unreadable {
-                    path: vault_path,
-                    message: e.to_string(),
-                });
+                self.mark_unreadable(vault_path, e.to_string());
                 return;
             }
         };
@@ -190,10 +204,7 @@ impl Walker<'_> {
 
         let mut buffer = Vec::new();
         if let Err(e) = (&mut file).take(limit.saturating_add(1)).read_to_end(&mut buffer) {
-            self.issues.push(ScanIssue::Unreadable {
-                path: vault_path,
-                message: e.to_string(),
-            });
+            self.mark_unreadable(vault_path, e.to_string());
             return;
         }
 
@@ -221,10 +232,7 @@ impl Walker<'_> {
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => {
-                    self.issues.push(ScanIssue::Unreadable {
-                        path: vault_path,
-                        message: e.to_string(),
-                    });
+                    self.mark_unreadable(vault_path, e.to_string());
                     return;
                 }
             }
@@ -263,6 +271,107 @@ pub struct ScanResult {
     pub entries: Vec<FileEntry>,
     /// Problems that did not stop the scan.
     pub issues: Vec<ScanIssue>,
+    /// What this scan can and cannot conclude about absence (DEC-008). The identity step must
+    /// ask this, never infer absence from a missing entry.
+    pub coverage: ScanCoverage,
+}
+
+/// Why a path could not be observed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnobservedReason {
+    /// The file or directory could not be read.
+    Unreadable,
+    /// A symlink stands at this path and was not followed.
+    Symlink,
+}
+
+/// A path whose state is unknown to this scan: the path itself and everything beneath it.
+/// For a file there is nothing beneath it, so the rule is the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnobservedScope {
+    /// The unobserved path.
+    pub path: VaultPath,
+    /// Why it could not be observed.
+    pub reason: UnobservedReason,
+}
+
+/// What one scan observed with confidence, and what it could not (DEC-008).
+///
+/// A known path is in exactly one of three states after a scan: present (it has an entry),
+/// **observed absent**, or unknown. Only the middle one may lead to a tombstone.
+/// [`ScanCoverage::can_conclude_absent`] answers whether "no entry" means absent.
+///
+/// Names that are not valid UTF-8 (or otherwise invalid) cannot equal any recorded path, so
+/// they hide nothing that was ever recorded; they are reported as issues but create no scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanCoverage {
+    ignored_dir_names: Vec<String>,
+    extensions: Vec<String>,
+    unobserved: Vec<UnobservedScope>,
+}
+
+impl ScanCoverage {
+    /// Build a coverage description. The scanner does this itself; the constructor is public
+    /// so identity tests can state coverage directly, without depending on filesystem
+    /// permissions.
+    pub fn new(
+        ignored_dir_names: Vec<String>,
+        extensions: Vec<String>,
+        mut unobserved: Vec<UnobservedScope>,
+    ) -> Self {
+        unobserved.sort_by(|a, b| a.path.cmp(&b.path));
+        unobserved.dedup();
+        Self {
+            ignored_dir_names,
+            extensions: extensions
+                .into_iter()
+                .map(|e| e.trim_start_matches('.').to_lowercase())
+                .collect(),
+            unobserved,
+        }
+    }
+
+    /// Scopes the scan could not observe, sorted by path.
+    pub fn unobserved(&self) -> &[UnobservedScope] {
+        &self.unobserved
+    }
+
+    /// True when the path lies under a directory the configuration excludes, or has an
+    /// extension the configuration does not include. Such a path is not scanned, so its
+    /// absence from the entries says nothing about the file.
+    pub fn is_excluded_by_configuration(&self, path: &VaultPath) -> bool {
+        let segments: Vec<&str> = path.as_str().split('/').collect();
+        let (name, dirs) = match segments.split_last() {
+            Some(parts) => parts,
+            None => return false,
+        };
+        if dirs.iter().any(|d| self.ignored_dir_names.iter().any(|i| i == d)) {
+            return true;
+        }
+        let included = std::path::Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| self.extensions.contains(&e.to_lowercase()));
+        !included
+    }
+
+    /// True when the path (or one of its ancestors) was seen but could not be observed.
+    pub fn is_unobserved(&self, path: &VaultPath) -> bool {
+        self.unobserved.iter().any(|scope| {
+            let scope = scope.path.as_str();
+            let path = path.as_str();
+            path == scope
+                || path
+                    .strip_prefix(scope)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    }
+
+    /// Whether "this path has no entry" may be read as "this path is absent" (DEC-008).
+    /// False for configuration-excluded paths and for anything unobserved.
+    pub fn can_conclude_absent(&self, path: &VaultPath) -> bool {
+        !self.is_excluded_by_configuration(path) && !self.is_unobserved(path)
+    }
 }
 
 /// One file seen by the scan.
@@ -323,6 +432,7 @@ pub enum ScanIssue {
     },
     /// The file or directory could not be read. This is **not** absence: a document at this
     /// path, or beneath this directory, was not observed, so it must not be tombstoned.
+    /// The same path appears as an [`UnobservedScope`] in the scan's coverage.
     Unreadable {
         /// Where the file is.
         path: VaultPath,

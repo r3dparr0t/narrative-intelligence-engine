@@ -19,6 +19,10 @@ pub trait IdGenerator {
 /// Match a scan against the previous state (SOURCE_CONTRACT §5.3, DEC-001, DEC-002).
 ///
 /// Consumes the scan so file contents move into the outcome without copying.
+///
+/// "No entry for a known path" is never read as absence by itself: the step must ask
+/// `scan.coverage.can_conclude_absent(path)` first (DEC-008). A path that cannot be concluded
+/// absent keeps its document's state: no tombstone, no rename candidate, no observation.
 pub fn match_identity(
     _previous: &PreviousState,
     _scan: ScanResult,

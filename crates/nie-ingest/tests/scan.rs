@@ -337,15 +337,30 @@ fn non_utf8_names_are_reported_not_scanned() {
 
 // ---- per-file failures ----------------------------------------------------------------
 
+/// Make `path` unreadable and report whether the OS actually enforces that.
+///
+/// Permissions are not enforced for root, so under root these tests would pass without
+/// testing anything. That is refused: the test fails loudly unless the run opts out with
+/// `NIE_SKIP_PERMISSION_TESTS=1`, in which case it prints `SKIPPED` and returns false.
+/// CI and normal developer shells run as a regular user, where the tests execute for real.
 #[cfg(unix)]
 fn permission_denied(path: &Path, directory: bool) -> bool {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
     let still_readable = if directory { fs::read_dir(path).is_ok() } else { fs::File::open(path).is_ok() };
-    if still_readable {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    if !still_readable {
+        return true;
     }
-    !still_readable // false when running as root: permissions are not enforced
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    if std::env::var("NIE_SKIP_PERMISSION_TESTS").as_deref() == Ok("1") {
+        eprintln!("SKIPPED: permissions are not enforced here (running as root?)");
+        return false;
+    }
+    panic!(
+        "file permissions are not enforced in this environment (running as root?), so this test \
+         would pass without testing anything. Run it as a regular user, or set \
+         NIE_SKIP_PERMISSION_TESTS=1 to skip it explicitly."
+    );
 }
 
 #[cfg(unix)]
@@ -410,4 +425,152 @@ fn scanning_the_same_vault_twice_is_identical() {
     let second = scan(&config(dir.path())).unwrap();
     assert_eq!(key(&first), key(&second));
     assert_eq!(first.issues, second.issues);
+}
+
+// ---- coverage (DEC-008) ---------------------------------------------------------------
+
+use nie_ingest::{ScanCoverage, UnobservedReason, UnobservedScope};
+
+fn unobserved(result: &ScanResult) -> Vec<(&str, UnobservedReason)> {
+    result.coverage.unobserved().iter().map(|s| (s.path.as_str(), s.reason)).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_replacing_a_directory_hides_all_of_its_former_descendants() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "stories/old/a.md", b"x");
+    write(dir.path(), "stories/old/sub/b.md", b"x");
+    write(dir.path(), "stories/older/c.md", b"x");
+    // "stories/old" is replaced by a symlink to a directory outside the vault.
+    let outside = tempdir().unwrap();
+    write(outside.path(), "a.md", b"elsewhere");
+    fs::remove_dir_all(dir.path().join("stories/old")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("stories/old")).unwrap();
+
+    let result = scan(&config(dir.path())).unwrap();
+    assert_eq!(paths(&result), vec!["stories/older/c.md"]);
+    assert_eq!(unobserved(&result), vec![("stories/old", UnobservedReason::Symlink)]);
+
+    let cov = &result.coverage;
+    // The path and every former descendant are unknown, not absent.
+    assert!(!cov.can_conclude_absent(&vp("stories/old")));
+    assert!(!cov.can_conclude_absent(&vp("stories/old/a.md")));
+    assert!(!cov.can_conclude_absent(&vp("stories/old/sub/b.md")));
+    // A sibling whose name merely starts with the same letters is a different path.
+    assert!(cov.can_conclude_absent(&vp("stories/older/gone.md")));
+    assert!(cov.can_conclude_absent(&vp("stories/other.md")));
+    assert!(cov.can_conclude_absent(&vp("elsewhere.md")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_standing_in_for_a_file_hides_only_that_path() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "real.md", b"x");
+    std::os::unix::fs::symlink(dir.path().join("real.md"), dir.path().join("note.md")).unwrap();
+    let result = scan(&config(dir.path())).unwrap();
+    assert!(!result.coverage.can_conclude_absent(&vp("note.md")));
+    assert!(result.coverage.can_conclude_absent(&vp("other.md")));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_directory_hides_its_descendants_and_an_unreadable_file_only_itself() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "ok.md", b"x");
+    write(dir.path(), "locked-dir/inner/a.md", b"x");
+    write(dir.path(), "locked-file.md", b"x");
+    let locked_dir = dir.path().join("locked-dir");
+    let locked_file = dir.path().join("locked-file.md");
+    if !permission_denied(&locked_dir, true) {
+        return;
+    }
+    if !permission_denied(&locked_file, false) {
+        restore(&locked_dir);
+        return;
+    }
+    let result = scan(&config(dir.path())).unwrap();
+    restore(&locked_dir);
+    restore(&locked_file);
+
+    assert_eq!(paths(&result), vec!["ok.md"]);
+    assert_eq!(
+        unobserved(&result),
+        vec![
+            ("locked-dir", UnobservedReason::Unreadable),
+            ("locked-file.md", UnobservedReason::Unreadable),
+        ]
+    );
+    let cov = &result.coverage;
+    assert!(!cov.can_conclude_absent(&vp("locked-dir/inner/a.md")));
+    assert!(!cov.can_conclude_absent(&vp("locked-file.md")));
+    assert!(cov.can_conclude_absent(&vp("locked-file2.md")));
+    assert!(cov.can_conclude_absent(&vp("ok2.md")));
+}
+
+#[test]
+fn configuration_excluded_paths_are_not_observed_absent() {
+    let dir = tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.ignore.push("custom".into());
+    let result = scan(&cfg).unwrap();
+    let cov = &result.coverage;
+
+    // Under an ignored directory, at any depth: excluded, not absent.
+    assert!(!cov.can_conclude_absent(&vp("custom/x.md")));
+    assert!(!cov.can_conclude_absent(&vp("a/custom/deep/x.md")));
+    assert!(!cov.can_conclude_absent(&vp(".git/notes.md")));
+    assert!(!cov.can_conclude_absent(&vp(".obsidian/workspace.md")));
+    // An extension the configuration does not include.
+    assert!(!cov.can_conclude_absent(&vp("a/b.txt")));
+    assert!(!cov.can_conclude_absent(&vp("noext")));
+    // Ordinary missing notes are genuinely absent.
+    assert!(cov.can_conclude_absent(&vp("a/b.md")));
+    assert!(cov.can_conclude_absent(&vp("a/B.MD")));
+    // A directory name that only contains an ignored name is not ignored.
+    assert!(cov.can_conclude_absent(&vp("my-custom/x.md")));
+    assert!(result.coverage.unobserved().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn names_that_cannot_be_represented_hide_no_recorded_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempdir().unwrap();
+    write(dir.path(), "stories/old/a.md", b"x");
+    // `stories/old` is renamed to a non-UTF-8 name: the recorded path genuinely no longer exists.
+    let moved = dir.path().join("stories").join(OsStr::from_bytes(b"old\xFF"));
+    if fs::rename(dir.path().join("stories/old"), &moved).is_err() {
+        return; // filesystem rejects non-UTF-8 names
+    }
+    let result = scan(&config(dir.path())).unwrap();
+    assert!(result.entries.is_empty());
+    assert!(result.issues.iter().any(|i| matches!(i, ScanIssue::NonUtf8Name { .. })));
+    // No scope: a non-UTF-8 name can never equal a recorded VaultPath.
+    assert!(result.coverage.unobserved().is_empty());
+    assert!(result.coverage.can_conclude_absent(&vp("stories/old/a.md")));
+}
+
+#[test]
+fn coverage_can_be_stated_directly_without_touching_the_filesystem() {
+    // Identity tests (DEC-008) build coverage by hand, independent of OS permissions.
+    let coverage = ScanCoverage::new(
+        vec![".git".into()],
+        vec![".MD".into()],
+        vec![
+            UnobservedScope { path: vp("z/locked"), reason: UnobservedReason::Unreadable },
+            UnobservedScope { path: vp("a/link"), reason: UnobservedReason::Symlink },
+            UnobservedScope { path: vp("a/link"), reason: UnobservedReason::Symlink },
+        ],
+    );
+    let listed: Vec<_> = coverage.unobserved().iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(listed, vec!["a/link", "z/locked"], "sorted and de-duplicated");
+    assert!(!coverage.can_conclude_absent(&vp("a/link/x.md")));
+    assert!(!coverage.can_conclude_absent(&vp("z/locked/deep/y.md")));
+    assert!(!coverage.can_conclude_absent(&vp("a/other.txt")), "extension not included");
+    assert!(coverage.can_conclude_absent(&vp("a/other.md")));
+    assert!(coverage.can_conclude_absent(&vp("a/linked/x.md")), "prefix must end at a segment boundary");
 }

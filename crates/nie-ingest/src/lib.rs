@@ -22,4 +22,7 @@ pub use identity::{
     Tombstone,
 };
 pub use parser::{parse, ParserConfig};
-pub use scan::{scan, FileContent, FileEntry, ScanError, ScanIssue, ScanResult};
+pub use scan::{
+    scan, FileContent, FileEntry, ScanCoverage, ScanError, ScanIssue, ScanResult, UnobservedReason,
+    UnobservedScope,
+};
