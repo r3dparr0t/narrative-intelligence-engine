@@ -34,7 +34,7 @@ Responsibilities:
 - detect additions, modifications, renames, and deletions under the identity rules of contract §5.3 (DEC-001, DEC-002);
 - apply a per-file size cap (Milestone 0: 16 MiB; a larger file is hashed by streaming and recorded as a `too_large` revision with a diagnostic, never read whole and never silently skipped);
 - never follow symlinks in Milestone 0 (each is reported as skipped; whether to allow following inside the root is an open decision, contract §13 item 16);
-- report unreadable files and directories as issues; an unreadable path is not an observed absence (proposed DEC-008);
+- state what it could not observe (unreadable files and directories, symlinks, configuration exclusions) as part of the scan result: unobserved is not absent, so nothing there is tombstoned (DEC-008);
 - record scan checkpoints.
 
 The connector is read-only. File identity must not rely on path alone: paths change, while content revisions and stable document IDs must remain distinguishable. Continuity of a document across scans requires uninterrupted observation; a path match never bridges an observed absence.

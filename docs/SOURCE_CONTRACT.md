@@ -7,9 +7,7 @@
 
 ### Implementation snapshot
 
-The repository contains an experimental `nie-domain` crate implementing raw/decoded source handling, coordinate-space spans, content hashing, content-verified derived-to-decoded offset mapping bound to its source, and evidence fragments. Scanner, parser, identity matching, SQLite storage, and blob-store integration are not yet implemented. The §11 register marks each test **✅ implemented** or **⏳ planned**; the presence of code or tests does not by itself mean the corresponding contract item has been verified or accepted.
-
-Changes since v0.2: Exact segments are content-verified and single-range (M2, DEC-004); offset maps and mapped results are bound to their source and derived spans carry the identity of the map that minted them (M7, DEC-004); evidence is an ordered set of exact raw fragments plus a display hull (M6, E1, E2, E4, DEC-003); the test register distinguishes implemented from planned tests.
+Implemented: `nie-domain` (raw/decoded source, coordinate-space spans, content hashing, content-verified offset maps bound to their source, evidence fragments, block-tree validation, continuity hypotheses, root-relative paths) and the scanner of `nie-ingest` (Milestone 0, step B1), including the scan's statement of what it could not observe (DEC-008). Not yet implemented: identity matching, the Markdown/Obsidian parser, SQLite storage, and blob-store integration. The §11 register marks each invariant's tests **✅ implemented** or **⏳ planned**; that column, not a count of tests, is the status of each invariant. The presence of code or tests does not by itself mean an item has been verified or accepted.
 
 ---
 
@@ -150,6 +148,7 @@ The accepted identity procedure is defined by [DEC-001](decisions/DEC-001.md) an
 - **I8.** Deletion creates a terminal tombstone for automatic processing. Revisions, blocks, evidence, and hypotheses are retained. Only an explicit human judgement may record continuity from a tombstoned document; the IDs remain distinct.
 - **I9.** Writing an identifier into the source file (such as `nie_id` in frontmatter) is a non-goal, since the vault is read-only.
 - **I10.** Automatic identity continuity is allowed only through uninterrupted presence at the same path or a unique-hash rename detected within the same scan. Every other continuity is represented as a hypothesis and requires human judgement; accepting it links IDs without merging them.
+- **I11.** A document is tombstoned only when its path is **observed absent**: the scan has no entry for it, the path is not excluded by configuration, and it lies in no scope the scan could not observe (an unreadable file or directory, or a symlink, together with everything beneath it). The scan states this itself through its coverage; identity never infers absence from a missing entry (DEC-008).
 
 ## 6. Parsed blocks
 
@@ -272,7 +271,12 @@ Every row below must map to at least one test that fails when the invariant is b
 | P2 | Scanning the same vault twice is identical; entries sorted by path | `scanning_the_same_vault_twice_is_identical`, `entries_are_sorted_relative_utf8_paths` | Persian names | ✅ |
 | I7 | Scanner: unreadable files and directories are issues, not silent omissions | `an_unreadable_file_is_an_issue_and_the_scan_continues`, `an_unreadable_directory_is_reported_by_its_own_path` | permission fixtures (non-root) | ✅ |
 | R1 | Only configured extensions are scanned, ignored directories skipped; non-UTF-8 names reported | `only_configured_extensions_are_scanned_case_insensitively`, `ignored_directories_are_skipped_at_any_depth`, `non_utf8_names_are_reported_not_scanned` | — | ✅ |
-| DEC-008 | Unreadable path or directory is not absence: nothing beneath it is tombstoned | `unreadable_file_does_not_tombstone`, `unreadable_directory_does_not_tombstone_documents_beneath_it` | scan-sequence fixture | ⏳ proposed |
+| DEC-008/I11 | Identity: an unobserved path is not tombstoned and records no observation | `unreadable_file_does_not_tombstone`, `unreadable_directory_does_not_tombstone_documents_beneath_it`, `symlink_replacing_a_directory_does_not_tombstone_its_documents`, `configuration_excluded_documents_are_not_tombstoned`, `unobserved_path_records_no_observation`, `genuinely_deleted_document_is_tombstoned_once_the_directory_is_readable_again` | scan-sequence fixture, hand-built coverage | ⏳ step B2 |
+| DEC-008/I11 | A symlink replacing a directory hides all its former descendants; prefixes match at segment boundaries | `a_symlink_replacing_a_directory_hides_all_of_its_former_descendants`, `a_symlink_standing_in_for_a_file_hides_only_that_path` | symlink fixtures | ✅ |
+| DEC-008/I11 | An unreadable directory hides its descendants; an unreadable file only itself | `an_unreadable_directory_hides_its_descendants_and_an_unreadable_file_only_itself` | permission fixtures | ✅ as non-root; fails loudly as root unless `NIE_SKIP_PERMISSION_TESTS=1` |
+| DEC-008/I11 | Configuration-excluded paths are not observed absent | `configuration_excluded_paths_are_not_observed_absent` | — | ✅ |
+| DEC-008/I11 | Unrepresentable names create no scope (they cannot equal a recorded path) | `names_that_cannot_be_represented_hide_no_recorded_path` | non-UTF-8 fixture | ✅ |
+| DEC-008/I11 | Coverage can be stated directly, so identity tests do not depend on OS permissions | `coverage_can_be_stated_directly_without_touching_the_filesystem` | — | ✅ |
 
 ### Required fixtures (Persian and Obsidian edge cases)
 
@@ -317,6 +321,6 @@ These are the choices made in this draft that deserve explicit approval or chang
 16. **Open: symlink policy.** ARCHITECTURE §2.1 says symlinks outside approved roots are not followed. The Milestone 0 scanner proposal is stricter: never follow symlinks, record them as skipped entries. Needs a decision before Step B.
 17. **Open: where normalization lives.** ARCHITECTURE assigns it to `nie-ingest`; this contract treats its outputs as derived views over `nie-domain` types. A separate crate may be justified once normalization exists.
 
-18. **Proposed: unreadable is not absence** — DEC-008; follows from the "observed absence" wording of DEC-001 and I7; awaiting approval.
+18. **Unobserved is not absent** — resolved by DEC-008 (accepted).
 
-Resolved by the append-only decision log: items **6** and **7** (DEC-001, DEC-002), **11** (DEC-005), **13** and **14** (DEC-003, DEC-004). The contract text above is the consolidated current wording; the DEC files remain the authoritative decision records.
+Resolved by the append-only decision log: items **6** and **7** (DEC-001, DEC-002), **11** (DEC-005), **13** and **14** (DEC-003, DEC-004), **18** (DEC-008). The contract text above is the consolidated current wording; the DEC files remain the authoritative decision records.
