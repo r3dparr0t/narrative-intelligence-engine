@@ -236,7 +236,7 @@ Every row below must map to at least one test that fails when the invariant is b
 | B5 | Obsidian syntax inside code is ignored | `wikilink_in_code_block_not_a_link` | `wikilink_in_code` | ⏳ |
 | B6 | Parser is deterministic | `parse_twice_identical` | all fixtures | ⏳ |
 | E2 | Cached excerpt equals source | `evidence_excerpt_verifies_against_blob` | `persian_basic`, `emoji` | ⏳ storage (R3); the source-level check is E2 below |
-| R1 | Vault is never modified | `scan_leaves_vault_bytes_and_mtimes_unchanged` | read-only fixture directory | ⏳ |
+| R1 | Vault is never modified | `scan_leaves_vault_bytes_and_mtimes_unchanged` | read-only fixture directory | ✅ |
 | R2 | Database inside a vault root is refused | `db_path_inside_vault_is_rejected` | — | ⏳ |
 | R3 | Reconstruction works after source deletion | `reconstruct_after_source_deleted` | scan-sequence fixture | ⏳ |
 | P1 | Unchanged rescan is a no-op | `rescan_unchanged_creates_nothing` | — | ⏳ |
@@ -265,6 +265,14 @@ Every row below must map to at least one test that fails when the invariant is b
 | ST6/ST7 | Merge preserves both StoryIds and links; unmerge supersedes the link | `merge_preserves_ids_and_creates_link`, `unmerge_supersedes_link_without_rewriting_evidence` | `merge_scenario` | ⏳ |
 | ST8/ST9 | Split keeps the original StoryId on one branch; moved memberships are superseded, not deleted | `split_keeps_original_id_on_primary_branch`, `split_supersedes_moved_memberships` | `split_scenario` | ⏳ |
 | ST10/ST11 | Missing membership is not evidence of absence; document-level membership can be superseded by block-level | `missing_membership_is_not_evidence_of_absence`, `document_membership_superseded_by_block_memberships` | `ambiguous_boundary` | ⏳ |
+| D7 | Scanner: a file at the cap is read, one byte over is `Oversized` with a streamed hash and a `TooLarge` issue; nothing beyond the cap is kept | `a_file_exactly_at_the_cap_is_read_and_one_byte_over_is_oversized`, `oversized_files_are_hashed_by_streaming_without_being_kept` | generated oversize files | ✅ (entry level; revision level ⏳ above) |
+| I1 | Scanner keeps the exact bytes and their raw hash; nothing is decoded or repaired | `entries_keep_the_exact_bytes_and_their_hash` | `bom_utf8`, `crlf`, `invalid_utf8`, `nul_inside`, empty file | ✅ |
+| R4 | Root is canonicalized once; identity paths are root-relative, also through a symlinked or `..` root | `root_is_canonicalized_once_and_identity_is_root_relative`, `a_symlinked_root_gives_the_same_relative_paths` | — | ✅ |
+| R4 | Symlinks are never followed; each is reported; `follow_symlinks = true` is refused | `symlinks_are_skipped_with_an_issue_never_followed`, `following_symlinks_is_refused_not_ignored` | symlink fixtures | ✅ |
+| P2 | Scanning the same vault twice is identical; entries sorted by path | `scanning_the_same_vault_twice_is_identical`, `entries_are_sorted_relative_utf8_paths` | Persian names | ✅ |
+| I7 | Scanner: unreadable files and directories are issues, not silent omissions | `an_unreadable_file_is_an_issue_and_the_scan_continues`, `an_unreadable_directory_is_reported_by_its_own_path` | permission fixtures (non-root) | ✅ |
+| R1 | Only configured extensions are scanned, ignored directories skipped; non-UTF-8 names reported | `only_configured_extensions_are_scanned_case_insensitively`, `ignored_directories_are_skipped_at_any_depth`, `non_utf8_names_are_reported_not_scanned` | — | ✅ |
+| DEC-008 | Unreadable path or directory is not absence: nothing beneath it is tombstoned | `unreadable_file_does_not_tombstone`, `unreadable_directory_does_not_tombstone_documents_beneath_it` | scan-sequence fixture | ⏳ proposed |
 
 ### Required fixtures (Persian and Obsidian edge cases)
 
@@ -308,5 +316,7 @@ These are the choices made in this draft that deserve explicit approval or chang
 15. **Open: file types in scope.** The overview promises `.md` and `.txt`; the Milestone 0 scanner design reads `.md` only. Plain text has no Markdown structure, so a `.txt` parser (paragraph-only) must be specified before it is enabled.
 16. **Open: symlink policy.** ARCHITECTURE §2.1 says symlinks outside approved roots are not followed. The Milestone 0 scanner proposal is stricter: never follow symlinks, record them as skipped entries. Needs a decision before Step B.
 17. **Open: where normalization lives.** ARCHITECTURE assigns it to `nie-ingest`; this contract treats its outputs as derived views over `nie-domain` types. A separate crate may be justified once normalization exists.
+
+18. **Proposed: unreadable is not absence** — DEC-008; follows from the "observed absence" wording of DEC-001 and I7; awaiting approval.
 
 Resolved by the append-only decision log: items **6** and **7** (DEC-001, DEC-002), **11** (DEC-005), **13** and **14** (DEC-003, DEC-004). The contract text above is the consolidated current wording; the DEC files remain the authoritative decision records.

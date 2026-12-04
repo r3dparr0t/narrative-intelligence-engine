@@ -11,6 +11,7 @@ Canonical design documents live here, in git. The Dropbox folder `Narrative-Inte
 | `decisions/` | Append-only decision log, one file per decision |
 | `decisions/DEC-006.md` | Story identity, membership, merge, split |
 | `decisions/DEC-007.md` | Proposed: block-level story membership and revisions |
+| `decisions/DEC-008.md` | Proposed: an unreadable path is not an observed absence |
 | `reviews/` | Implementation reviews and their resolutions |
 | `SEARCH_DESIGN.md`, `ROADMAP.md` | Not yet in git. Copy them unchanged from the Dropbox folder |
 
