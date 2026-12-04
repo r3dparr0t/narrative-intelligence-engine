@@ -36,7 +36,7 @@ pub use continuity::{
     ReviewState,
 };
 pub use evidence::{EvidenceError, EvidenceFragments};
-pub use hash::{ContentHash, HashAlgo};
+pub use hash::{ContentHash, ContentHasher, HashAlgo};
 pub use ids::{DocumentId, RevisionId, SourceRootId};
 pub use offset_map::{Fidelity, MappedSource, OffsetMap, OffsetMapError, SegmentSpec};
 pub use source::{DecodeError, DecodeFailure, DecodedSource, RawSource};

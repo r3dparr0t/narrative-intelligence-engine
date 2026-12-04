@@ -1,16 +1,254 @@
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use nie_domain::{ContentHash, RawSource, SourceRootId, VaultPath};
+use nie_domain::{ContentHash, ContentHasher, RawSource, SourceRootId, VaultPath};
 
 use crate::config::ScanConfig;
 
-/// Scan a vault. Read-only: never writes to `config.root` (SOURCE_CONTRACT R1).
+/// Chunk size for hashing the remainder of an oversized file.
+const STREAM_CHUNK: usize = 64 * 1024;
+
+/// Scan a vault. Read-only: files are only ever opened for reading (SOURCE_CONTRACT R1).
 ///
-/// M0 implementation will be sequential and recursive. Entries are sorted by path so that
-/// two scans of the same state are identical (P2).
-pub fn scan(_config: &ScanConfig) -> Result<ScanResult, ScanError> {
-    todo!("Milestone 0, step B: recursive read-only scan")
+/// The walk is sequential and recursive. Directory entries are visited in name order and the
+/// final entries are sorted by [`VaultPath`], so two scans of the same state are identical (P2).
+///
+/// A file or directory that cannot be read becomes a [`ScanIssue::Unreadable`] and the scan
+/// continues. That is **not** absence: whatever lived there was not observed, so the identity
+/// step must not tombstone it.
+pub fn scan(config: &ScanConfig) -> Result<ScanResult, ScanError> {
+    if config.follow_symlinks {
+        return Err(ScanError::FollowSymlinksUnsupported);
+    }
+    let root = match fs::canonicalize(&config.root) {
+        Ok(root) => root,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ScanError::RootMissing(config.root.clone()));
+        }
+        Err(source) => {
+            return Err(ScanError::Io {
+                path: config.root.clone(),
+                source,
+            });
+        }
+    };
+    let metadata = fs::metadata(&root).map_err(|source| ScanError::Io {
+        path: root.clone(),
+        source,
+    })?;
+    if !metadata.is_dir() {
+        return Err(ScanError::RootNotDirectory(root));
+    }
+
+    let mut walker = Walker {
+        config,
+        extensions: config
+            .include_extensions
+            .iter()
+            .map(|e| e.trim_start_matches('.').to_lowercase())
+            .collect(),
+        entries: Vec::new(),
+        issues: Vec::new(),
+    };
+    walker.walk_dir(&root, &[])?;
+
+    let Walker {
+        mut entries,
+        issues,
+        ..
+    } = walker;
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(ScanResult {
+        root,
+        source_root_id: config.source_root_id,
+        entries,
+        issues,
+    })
+}
+
+struct Walker<'a> {
+    config: &'a ScanConfig,
+    extensions: Vec<String>,
+    entries: Vec<FileEntry>,
+    issues: Vec<ScanIssue>,
+}
+
+impl Walker<'_> {
+    /// `rel` holds the path segments below the root. Empty for the root itself.
+    fn walk_dir(&mut self, dir: &Path, rel: &[String]) -> Result<(), ScanError> {
+        let read = match fs::read_dir(dir) {
+            Ok(read) => read,
+            Err(source) => return self.directory_failed(dir, rel, source),
+        };
+        let mut children = Vec::new();
+        for entry in read {
+            match entry {
+                Ok(entry) => children.push(entry),
+                Err(source) => return self.directory_failed(dir, rel, source),
+            }
+        }
+        children.sort_by_key(|entry| entry.file_name());
+
+        for entry in children {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                self.issues.push(ScanIssue::NonUtf8Name {
+                    lossy: join_lossy(rel, &file_name.to_string_lossy()),
+                });
+                continue;
+            };
+            let mut child_rel = rel.to_vec();
+            child_rel.push(name.to_string());
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(e) => {
+                    self.unreadable(&child_rel, e.to_string());
+                    continue;
+                }
+            };
+
+            if file_type.is_symlink() {
+                if let Some(path) = self.vault_path(&child_rel) {
+                    let target = fs::read_link(entry.path()).unwrap_or_default();
+                    self.issues.push(ScanIssue::SymlinkSkipped { path, target });
+                }
+            } else if file_type.is_dir() {
+                if self.config.ignore.iter().any(|ignored| ignored == name) {
+                    continue;
+                }
+                self.walk_dir(&entry.path(), &child_rel)?;
+            } else if file_type.is_file() && self.extension_included(name) {
+                self.read_file(&entry.path(), &child_rel);
+            }
+        }
+        Ok(())
+    }
+
+    fn directory_failed(
+        &mut self,
+        dir: &Path,
+        rel: &[String],
+        source: std::io::Error,
+    ) -> Result<(), ScanError> {
+        if rel.is_empty() {
+            return Err(ScanError::Io {
+                path: dir.to_path_buf(),
+                source,
+            });
+        }
+        self.unreadable(rel, source.to_string());
+        Ok(())
+    }
+
+    fn unreadable(&mut self, rel: &[String], message: String) {
+        if let Some(path) = self.vault_path(rel) {
+            self.issues.push(ScanIssue::Unreadable { path, message });
+        }
+    }
+
+    /// Build the identity path, reporting (not hiding) a name that cannot form one.
+    fn vault_path(&mut self, rel: &[String]) -> Option<VaultPath> {
+        match VaultPath::new(rel.join("/")) {
+            Ok(path) => Some(path),
+            Err(e) => {
+                self.issues.push(ScanIssue::InvalidName {
+                    lossy: rel.join("/"),
+                    reason: e.to_string(),
+                });
+                None
+            }
+        }
+    }
+
+    fn extension_included(&self, name: &str) -> bool {
+        Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| self.extensions.contains(&e.to_lowercase()))
+    }
+
+    /// Read one file. Memory is bounded by the cap: at most `cap + 1` bytes are held, and
+    /// anything beyond is hashed in chunks and dropped (DEC-005).
+    fn read_file(&mut self, path: &Path, rel: &[String]) {
+        let Some(vault_path) = self.vault_path(rel) else {
+            return;
+        };
+        let limit = self.config.max_file_size;
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(e) => {
+                self.issues.push(ScanIssue::Unreadable {
+                    path: vault_path,
+                    message: e.to_string(),
+                });
+                return;
+            }
+        };
+        let modified_at = file.metadata().ok().and_then(|m| m.modified().ok());
+
+        let mut buffer = Vec::new();
+        if let Err(e) = (&mut file).take(limit.saturating_add(1)).read_to_end(&mut buffer) {
+            self.issues.push(ScanIssue::Unreadable {
+                path: vault_path,
+                message: e.to_string(),
+            });
+            return;
+        }
+
+        if buffer.len() as u64 <= limit {
+            self.entries.push(FileEntry {
+                path: vault_path,
+                modified_at,
+                content: FileContent::Read(RawSource::new(buffer)),
+            });
+            return;
+        }
+
+        // Above the cap: hash what we hold, stream the rest, keep no bytes.
+        let mut hasher = ContentHasher::new();
+        hasher.update(&buffer);
+        let mut total = buffer.len() as u64;
+        drop(buffer);
+        let mut chunk = vec![0u8; STREAM_CHUNK];
+        loop {
+            match file.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    hasher.update(&chunk[..n]);
+                    total += n as u64;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    self.issues.push(ScanIssue::Unreadable {
+                        path: vault_path,
+                        message: e.to_string(),
+                    });
+                    return;
+                }
+            }
+        }
+        self.issues.push(ScanIssue::TooLarge {
+            path: vault_path.clone(),
+            size: total,
+            limit,
+        });
+        self.entries.push(FileEntry {
+            path: vault_path,
+            modified_at,
+            content: FileContent::Oversized {
+                content_hash: hasher.finalize(),
+                raw_len: total,
+            },
+        });
+    }
+}
+
+fn join_lossy(rel: &[String], last: &str) -> String {
+    let mut parts: Vec<&str> = rel.iter().map(String::as_str).collect();
+    parts.push(last);
+    parts.join("/")
 }
 
 /// Everything one scan produced. Plain values; nothing here touches storage (C2).
@@ -83,7 +321,8 @@ pub enum ScanIssue {
         /// The configured cap.
         limit: u64,
     },
-    /// The file could not be read; its document, if any, stays live (observed present).
+    /// The file or directory could not be read. This is **not** absence: a document at this
+    /// path, or beneath this directory, was not observed, so it must not be tombstoned.
     Unreadable {
         /// Where the file is.
         path: VaultPath,
@@ -102,6 +341,13 @@ pub enum ScanIssue {
         /// Lossy rendering, for display only.
         lossy: String,
     },
+    /// A UTF-8 name that still cannot form a valid `VaultPath`.
+    InvalidName {
+        /// The name as seen.
+        lossy: String,
+        /// Why it was rejected.
+        reason: String,
+    },
 }
 
 /// A failure that stops the whole scan.
@@ -113,6 +359,9 @@ pub enum ScanError {
     /// The configured root is not a directory.
     #[error("scan root is not a directory: {0}")]
     RootNotDirectory(PathBuf),
+    /// `follow_symlinks = true` is not implemented in Milestone 0 (contract §13 item 16).
+    #[error("following symlinks is not supported in Milestone 0")]
+    FollowSymlinksUnsupported,
     /// An I/O error that cannot be recovered per file.
     #[error("I/O error at {path}: {source}")]
     Io {

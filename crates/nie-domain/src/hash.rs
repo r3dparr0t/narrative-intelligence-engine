@@ -74,3 +74,31 @@ impl fmt::Display for ContentHash {
         fmt::Debug::fmt(self, f)
     }
 }
+
+/// Incremental form of [`ContentHash::of_raw_bytes`], for files too large to hold in memory
+/// (DEC-005). Feeding the same bytes in any chunking yields the same hash as hashing them at
+/// once. It performs no I/O: the caller reads, this only hashes.
+#[derive(Clone, Default)]
+pub struct ContentHasher {
+    inner: blake3::Hasher,
+}
+
+impl ContentHasher {
+    /// Start an empty hash.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed the next chunk of raw bytes.
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.inner.update(bytes);
+    }
+
+    /// Finish and return the hash over everything fed so far.
+    pub fn finalize(self) -> ContentHash {
+        ContentHash {
+            algo: HashAlgo::Blake3_256,
+            digest: *self.inner.finalize().as_bytes(),
+        }
+    }
+}
