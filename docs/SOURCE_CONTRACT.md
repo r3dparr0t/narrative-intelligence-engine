@@ -7,7 +7,7 @@
 
 ### Implementation snapshot
 
-Implemented: `nie-domain` (raw/decoded source, coordinate-space spans, content hashing, content-verified offset maps bound to their source, evidence fragments, block-tree validation, continuity hypotheses, root-relative paths) and the scanner of `nie-ingest` (Milestone 0, step B1), including the scan's statement of what it could not observe (DEC-008). Not yet implemented: identity matching, the Markdown/Obsidian parser, SQLite storage, and blob-store integration. The §11 register marks each invariant's tests **✅ implemented** or **⏳ planned**; that column, not a count of tests, is the status of each invariant. The presence of code or tests does not by itself mean an item has been verified or accepted.
+Implemented: `nie-domain` (raw/decoded source, coordinate-space spans, content hashing, content-verified offset maps bound to their source, evidence fragments, block-tree validation, continuity hypotheses, root-relative paths), the scanner of `nie-ingest` (Milestone 0, step B1) with its statement of what it could not observe (DEC-008), and identity matching (step B2: rules of §5.3, revisions and reverts, renames, tombstones, continuity hypotheses, unobserved paths). Not yet implemented: the Markdown/Obsidian parser, SQLite storage, blob-store integration, and the human judgements that accept or reject a hypothesis. The §11 register marks each invariant's tests **✅ implemented** or **⏳ planned**; that column, not a count of tests, is the status of each invariant. The presence of code or tests does not by itself mean an item has been verified or accepted.
 
 ---
 
@@ -218,17 +218,17 @@ Every row below must map to at least one test that fails when the invariant is b
 | M3/E4 | Synthetic text is never evidence | `synthetic_span_cannot_be_evidence` | — | ✅ |
 | M5 | ZWNJ policy explicit and recorded | `zwnj_policy_recorded_in_view_config` | `zwnj_names` | ⏳ |
 | I1/I2 | Hash is over raw bytes | `hash_changes_on_crlf_only_change` | `crlf`, `lf` | ✅ |
-| I4 | Revert reuses the existing revision | `revert_reactivates_existing_revision` | scan-sequence fixture | ⏳ |
-| I5 | Observations are logged, not duplicated revisions | `repeated_scans_log_observations_only` | — | ⏳ |
-| I6/I10 | Unique-hash disappearance + appearance within one scan = rename | `unique_hash_move_is_rename` | scan-sequence fixture | ⏳ |
-| I6/I7/I10 | Ambiguous hash is not a rename | `duplicate_content_is_not_rename` | `duplicate_files` | ⏳ |
-| I7/I8/I10 | Reappearing path never automatically revives a tombstone | `path_reappearance_does_not_revive_tombstone` | scan-sequence fixture | ⏳ |
-| I8/I10 | Same bytes at a tombstoned path create a new document plus hypothesis | `reappearance_same_bytes_makes_revival_hypothesis_not_revival` | scan-sequence fixture | ⏳ |
-| I8/I10 | Different bytes at a tombstoned path create a new document plus path-reuse hypothesis | `reappearance_different_bytes_makes_new_document_and_path_reuse_hypothesis` | scan-sequence fixture | ⏳ |
-| I8/I10 | A tombstone is terminal without human judgement | `tombstone_is_terminal_without_judgement` | scan-sequence fixture | ⏳ |
+| I4 | Revert reuses the existing revision | `revert_reactivates_existing_revision` | scan-sequence fixture | ✅ |
+| I5 | Observations are logged, not duplicated revisions | `repeated_scans_log_observations_only` | — | ✅ |
+| I6/I10 | Unique-hash disappearance + appearance within one scan = rename | `unique_hash_move_is_rename` | scan-sequence fixture | ✅ |
+| I6/I7/I10 | Ambiguous hash is not a rename | `duplicate_content_is_not_rename` | `duplicate_files` | ✅ |
+| I7/I8/I10 | Reappearing path never automatically revives a tombstone | `path_reappearance_does_not_revive_tombstone` | scan-sequence fixture | ✅ |
+| I8/I10 | Same bytes at a tombstoned path create a new document plus hypothesis | `reappearance_same_bytes_makes_revival_hypothesis_not_revival` | scan-sequence fixture | ✅ |
+| I8/I10 | Different bytes at a tombstoned path create a new document plus path-reuse hypothesis | `reappearance_different_bytes_makes_new_document_and_path_reuse_hypothesis` | scan-sequence fixture | ✅ |
+| I8/I10 | A tombstone is terminal without human judgement | `tombstone_is_terminal_without_judgement` | scan-sequence fixture | ✅ |
 | I8/I10 | Accepted continuity links IDs without merging them | `accepted_continuity_links_ids_without_merging` | scan-sequence fixture | ⏳ |
 | I8/I10 | Rejected continuity does not resurface | `rejected_continuity_does_not_resurface` | scan-sequence fixture | ⏳ |
-| I6/I10 | Path and content change together = new document; hypothesis only when configured | `move_and_edit_creates_new_document` | scan-sequence fixture | ⏳ |
+| I6/I10 | Path and content change together = new document; hypothesis only when configured | `move_and_edit_creates_new_document` | scan-sequence fixture | ✅ |
 | B2 | Blocks plus `Unparsed` cover every byte | `blocks_cover_whole_file` | all fixtures, property test | ⏳ |
 | B3 | Child inside parent, siblings disjoint | `block_tree_is_well_formed` | property test | ⏳ |
 | B4 | Malformed input yields diagnostics, no loss | `broken_frontmatter_is_unparsed_with_diagnostic` | `broken_frontmatter`, `unterminated_fence` | ⏳ |
@@ -238,8 +238,8 @@ Every row below must map to at least one test that fails when the invariant is b
 | R1 | Vault is never modified | `scan_leaves_vault_bytes_and_mtimes_unchanged` | read-only fixture directory | ✅ |
 | R2 | Database inside a vault root is refused | `db_path_inside_vault_is_rejected` | — | ⏳ |
 | R3 | Reconstruction works after source deletion | `reconstruct_after_source_deleted` | scan-sequence fixture | ⏳ |
-| P1 | Unchanged rescan is a no-op | `rescan_unchanged_creates_nothing` | — | ⏳ |
-| P2 | Clean rebuild is content-identical | `clean_scan_is_reproducible` | all fixtures | ⏳ |
+| P1 | Unchanged rescan is a no-op | `rescan_unchanged_creates_nothing` | — | ✅ |
+| P2 | Clean rebuild is content-identical | `clean_scan_is_reproducible_and_input_order_does_not_matter` | all fixtures | ✅ |
 | P3 | Interrupted scan leaves consistent state | `interrupted_scan_is_atomic_per_revision` | fault-injection | ⏳ |
 | C1 | Crate edges are enforced | `domain_has_no_io_or_nie_dependencies`, `ingest_depends_only_on_domain_and_whitelisted_crates` (storage half: `forbidden_dependency_edges_fail_build`) | `cargo metadata` | ✅ domain, ingest; ⏳ storage |
 | C3 | Domain constructors reject invalid values | `compile_fail` doctest on `Span::new`; validating constructors tested per type | — | ✅ |
@@ -271,12 +271,17 @@ Every row below must map to at least one test that fails when the invariant is b
 | P2 | Scanning the same vault twice is identical; entries sorted by path | `scanning_the_same_vault_twice_is_identical`, `entries_are_sorted_relative_utf8_paths` | Persian names | ✅ |
 | I7 | Scanner: unreadable files and directories are issues, not silent omissions | `an_unreadable_file_is_an_issue_and_the_scan_continues`, `an_unreadable_directory_is_reported_by_its_own_path` | permission fixtures (non-root) | ✅ |
 | R1 | Only configured extensions are scanned, ignored directories skipped; non-UTF-8 names reported | `only_configured_extensions_are_scanned_case_insensitively`, `ignored_directories_are_skipped_at_any_depth`, `non_utf8_names_are_reported_not_scanned` | — | ✅ |
-| DEC-008/I11 | Identity: an unobserved path is not tombstoned and records no observation | `unreadable_file_does_not_tombstone`, `unreadable_directory_does_not_tombstone_documents_beneath_it`, `symlink_replacing_a_directory_does_not_tombstone_its_documents`, `configuration_excluded_documents_are_not_tombstoned`, `unobserved_path_records_no_observation`, `genuinely_deleted_document_is_tombstoned_once_the_directory_is_readable_again` | scan-sequence fixture, hand-built coverage | ⏳ step B2 |
+| DEC-008/I11 | Identity: an unobserved path is not tombstoned and records no observation | `unreadable_file_does_not_tombstone`, `unreadable_directory_does_not_tombstone_documents_beneath_it`, `symlink_replacing_a_directory_does_not_tombstone_its_documents`, `configuration_excluded_documents_are_not_tombstoned`, `unobserved_path_records_no_observation`, `genuinely_deleted_document_is_tombstoned_once_the_directory_is_readable_again` | scan-sequence fixture, hand-built coverage | ✅ |
 | DEC-008/I11 | A symlink replacing a directory hides all its former descendants; prefixes match at segment boundaries | `a_symlink_replacing_a_directory_hides_all_of_its_former_descendants`, `a_symlink_standing_in_for_a_file_hides_only_that_path` | symlink fixtures | ✅ |
 | DEC-008/I11 | An unreadable directory hides its descendants; an unreadable file only itself | `an_unreadable_directory_hides_its_descendants_and_an_unreadable_file_only_itself` | permission fixtures | ✅ as non-root; fails loudly as root unless `NIE_SKIP_PERMISSION_TESTS=1` |
 | DEC-008/I11 | Configuration-excluded paths are not observed absent | `configuration_excluded_paths_are_not_observed_absent` | — | ✅ |
 | DEC-008/I11 | Unrepresentable names create no scope (they cannot equal a recorded path) | `names_that_cannot_be_represented_hide_no_recorded_path` | non-UTF-8 fixture | ✅ |
 | DEC-008/I11 | Coverage can be stated directly, so identity tests do not depend on OS permissions | `coverage_can_be_stated_directly_without_touching_the_filesystem` | — | ✅ |
+| I4/I5/I7/I8/I10/I11 | Stateful property: over random scan sequences there is one live document per path, tombstones never change, revisions are unique per document, every present file has a live document, and a tombstone appears only for an absent, observable path | `random_scan_sequences_keep_every_identity_invariant` | generated sequences with a blockable directory | ✅ |
+| I6 | A copy of a live document is a new document with no hypothesis | `a_copy_of_a_live_document_is_a_new_document_without_hypothesis` | — | ✅ |
+| DEC-001 | Path-match and hash-match hypotheses can point at different tombstones; a hash shared by several tombstones gives none | `path_and_hash_hypotheses_can_point_at_different_tombstones`, `a_hash_shared_by_several_tombstones_makes_no_hash_only_hypothesis` | scan-sequence fixture | ✅ |
+| DEC-005 | An oversized entry counts as present, keeps identity, and can create a document | `oversized_entry_counts_as_present_and_keeps_identity` | oversized entries | ✅ |
+| I10 | A scan for another root, or a corrupt previous state, is refused rather than guessed at | `a_scan_for_another_root_is_refused`, `corrupt_previous_state_is_refused` | — | ✅ |
 
 ### Required fixtures (Persian and Obsidian edge cases)
 

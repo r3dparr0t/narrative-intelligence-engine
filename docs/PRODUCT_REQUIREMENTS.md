@@ -42,7 +42,7 @@
 
 ## 4. Open questions
 
-1. **Aegis code.** Which part exactly (model discovery only, or also the browser-opening and server skeleton)? Its licence and dependencies need a look before reuse.
+1. **Aegis code.** The Aegis repository is public and MIT-licensed, so nothing has to be pasted. Its relevant parts (read on 2026-12-05): Axum 0.7 with a route table in `src/web/mod.rs`; the browser is opened with the `open` crate (`open::that(&url)`) unless `--cli` is passed; one embedded page `static/index.html`; model discovery `fetch_ollama_models` in `src/selection.rs`, which calls `GET {base}/api/tags` and returns model names; `src/provider/ollama.rs` (126 lines); `/api/provider` and `/api/models` endpoints. Gaps to fix when reusing, not to copy: the discovery call has **no timeout** (an unreachable address would hang the page), it returns **names only** (no size), a failure is indistinguishable from "no models", and `open::that` relies on `xdg-open`, which Termux usually lacks (see §3 item 2). Still to decide: reuse by copying those parts into a NIE crate, or write the equivalent fresh.
 2. **Crate name:** keep `nie-cli`, or rename the composition root to `nie-app`.
 3. **Port policy:** fixed default with fallback (proposed), or random every run.
 4. **More than one vault.** `SourceRootId` already allows several roots. Does the first release need a vault chooser, or exactly one vault?
