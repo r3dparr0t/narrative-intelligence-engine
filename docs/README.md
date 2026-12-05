@@ -8,6 +8,7 @@ Canonical design documents live here, in git. The Dropbox folder `Narrative-Inte
 | `ARCHITECTURE.md` | Components, data flow, crate boundaries |
 | `DATA_MODEL.md` | Logical schema and provenance model |
 | `SOURCE_CONTRACT.md` | Source integrity, offsets, identity, evidence; test register |
+| `PRODUCT_REQUIREMENTS.md` | How the finished program is used: browser-first, vault path and Ollama in the browser |
 | `decisions/` | Append-only decision log, one file per decision |
 | `decisions/DEC-006.md` | Story identity, membership, merge, split |
 | `decisions/DEC-007.md` | Proposed: block-level story membership and revisions |
