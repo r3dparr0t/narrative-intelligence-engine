@@ -178,6 +178,7 @@ name = "nie-ingest"
 version = "0.1.0"
 dependencies = [
  "nie-domain",
+ "proptest",
  "serde_json",
  "tempfile",
  "thiserror",

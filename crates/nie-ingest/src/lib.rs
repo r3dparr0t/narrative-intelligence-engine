@@ -17,7 +17,7 @@ mod scan;
 
 pub use config::{IdentityConfig, ScanConfig};
 pub use identity::{
-    match_identity, DocumentLifecycle, IdGenerator, KnownDocument, KnownRevision, NewDocument,
+    match_identity, DocumentLifecycle, IdGenerator, IdentityError, KnownDocument, KnownRevision, NewDocument,
     NewRevision, PreviousState, ReactivatedRevision, Rename, RevisionObservation, ScanOutcome,
     Tombstone,
 };

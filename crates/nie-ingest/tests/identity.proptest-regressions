@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 26551bbd96842a964ebc84cb92019792ec467ea0fdb1c563d266fa944d61a06a # shrinks to steps = [([None, None, None, None, None], false)]
+cc 018247bc21586acb373eeeaf057ee36d4315d60b9925cc5af528e283a0db33a8 # shrinks to steps = [([Some(0), None, None, None, None], false), ([None, Some(0), None, Some(0), None], false)]
