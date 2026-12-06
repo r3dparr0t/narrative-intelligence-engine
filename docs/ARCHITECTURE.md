@@ -54,7 +54,7 @@ Parse source into a loss-aware intermediate representation (IR):
 
 The parser works on three layers (contract §1): **Raw Source** (exact file bytes, the only ground truth), **Decoded Source** (UTF-8 interpretation, BOM excluded, no normalization, no line-ending conversion), and **Derived Views** (normalized or extracted text). All persisted spans are **byte offsets in Raw Source**; other coordinate spaces are derived on demand and UI positions are never stored (contract §2). The tree of blocks covers every byte of the file: content that cannot be parsed becomes an explicit `Unparsed` span with a diagnostic.
 
-Malformed frontmatter or unsupported Markdown must produce diagnostics, not silent data loss.
+Malformed frontmatter or unsupported Markdown must produce diagnostics, not silent data loss. The supported syntax is an explicit subset (DEC-009); anything outside it is read as plain text inside the nearest supported block, never dropped.
 
 ### 2.3 Normalization
 

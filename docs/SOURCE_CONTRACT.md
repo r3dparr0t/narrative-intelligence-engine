@@ -7,7 +7,7 @@
 
 ### Implementation snapshot
 
-Implemented: `nie-domain` (raw/decoded source, coordinate-space spans, content hashing, content-verified offset maps bound to their source, evidence fragments, block-tree validation, continuity hypotheses, root-relative paths), the scanner of `nie-ingest` (Milestone 0, step B1) with its statement of what it could not observe (DEC-008), and identity matching (step B2: rules of §5.3, revisions and reverts, renames, tombstones, continuity hypotheses, unobserved paths). Not yet implemented: the Markdown/Obsidian parser, SQLite storage, blob-store integration, and the human judgements that accept or reject a hypothesis. The §11 register marks each invariant's tests **✅ implemented** or **⏳ planned**; that column, not a count of tests, is the status of each invariant. The presence of code or tests does not by itself mean an item has been verified or accepted.
+Implemented: `nie-domain` (raw/decoded source, coordinate-space spans, content hashing, content-verified offset maps bound to their source, evidence fragments, block-tree validation, continuity hypotheses, root-relative paths) and, in `nie-ingest`, the scanner with its statement of what it could not observe (DEC-008), identity matching (rules of §5.3, revisions and reverts, renames, tombstones, continuity hypotheses, unobserved paths), and the Markdown/Obsidian parser for the subset of DEC-009. Not yet implemented: SQLite storage, blob-store integration, the human judgements that accept or reject a hypothesis, normalization and derived views, and the browser UI of PRODUCT_REQUIREMENTS. The §11 register marks each invariant's tests **✅ implemented** or **⏳ planned**; that column, not a count of tests, is the status of each invariant. The presence of code or tests does not by itself mean an item has been verified or accepted.
 
 ---
 
@@ -158,6 +158,7 @@ The accepted identity procedure is defined by [DEC-001](decisions/DEC-001.md) an
 - **B4.** Malformed input (broken frontmatter, unterminated fence) produces a diagnostic carrying a span, and the affected region becomes an `Unparsed` span. The scan continues and no content is dropped.
 - **B5.** Frontmatter, headings, paragraphs, list items, blockquotes, code blocks, wikilinks, embeds, block references, and tags each carry their own span. Obsidian constructs inside code blocks are **not** interpreted.
 - **B6.** The parser is a pure function of `(raw bytes, parser_version, config)`. No clock, no filesystem access, no randomness.
+- **B7.** The parser's supported syntax is an explicit subset (DEC-009). Anything outside it is read as plain text inside the nearest supported block: it is never dropped, never guessed at, and never makes a parse fail. Parsing is linear in the size of the input.
 
 ## 7. Evidence
 
@@ -229,11 +230,11 @@ Every row below must map to at least one test that fails when the invariant is b
 | I8/I10 | Accepted continuity links IDs without merging them | `accepted_continuity_links_ids_without_merging` | scan-sequence fixture | ⏳ |
 | I8/I10 | Rejected continuity does not resurface | `rejected_continuity_does_not_resurface` | scan-sequence fixture | ⏳ |
 | I6/I10 | Path and content change together = new document; hypothesis only when configured | `move_and_edit_creates_new_document` | scan-sequence fixture | ✅ |
-| B2 | Blocks plus `Unparsed` cover every byte | `blocks_cover_whole_file` | all fixtures, property test | ⏳ |
-| B3 | Child inside parent, siblings disjoint | `block_tree_is_well_formed` | property test | ⏳ |
-| B4 | Malformed input yields diagnostics, no loss | `broken_frontmatter_is_unparsed_with_diagnostic` | `broken_frontmatter`, `unterminated_fence` | ⏳ |
-| B5 | Obsidian syntax inside code is ignored | `wikilink_in_code_block_not_a_link` | `wikilink_in_code` | ⏳ |
-| B6 | Parser is deterministic | `parse_twice_identical` | all fixtures | ⏳ |
+| B2 | Blocks plus `Unparsed` cover every byte | `blocks_cover_whole_file` | structured and arbitrary text, with and without BOM | ✅ |
+| B3 | Child inside parent, siblings disjoint | `blocks_cover_whole_file` | property test (every parse is validated by `BlockTree::build`) | ✅ |
+| B4 | Malformed input yields diagnostics, no loss | `broken_frontmatter_is_unparsed_with_diagnostic` | `broken_frontmatter`, `unterminated_fence` | ✅ |
+| B5 | Obsidian syntax inside code is ignored | `wikilink_in_code_block_not_a_link` | `wikilink_in_code` | ✅ |
+| B6 | Parser is deterministic | `parse_twice_identical` | all fixtures | ✅ |
 | E2 | Cached excerpt equals source | `evidence_excerpt_verifies_against_blob` | `persian_basic`, `emoji` | ⏳ storage (R3); the source-level check is E2 below |
 | R1 | Vault is never modified | `scan_leaves_vault_bytes_and_mtimes_unchanged` | read-only fixture directory | ✅ |
 | R2 | Database inside a vault root is refused | `db_path_inside_vault_is_rejected` | — | ⏳ |
@@ -282,6 +283,19 @@ Every row below must map to at least one test that fails when the invariant is b
 | DEC-001 | Path-match and hash-match hypotheses can point at different tombstones; a hash shared by several tombstones gives none | `path_and_hash_hypotheses_can_point_at_different_tombstones`, `a_hash_shared_by_several_tombstones_makes_no_hash_only_hypothesis` | scan-sequence fixture | ✅ |
 | DEC-005 | An oversized entry counts as present, keeps identity, and can create a document | `oversized_entry_counts_as_present_and_keeps_identity` | oversized entries | ✅ |
 | I10 | A scan for another root, or a corrupt previous state, is refused rather than guessed at | `a_scan_for_another_root_is_refused`, `corrupt_previous_state_is_refused` | — | ✅ |
+| B2/B3/B5 | Property: for any text, with or without a BOM, the tree is valid, top-level blocks reproduce the file byte for byte, opaque blocks have no children, and each inline span reads as the construct it claims to be | `blocks_cover_whole_file` | structured and arbitrary text | ✅ |
+| B4 | An unterminated code fence becomes an Unparsed block with a diagnostic; nothing inside it is interpreted | `unterminated_fence_is_unparsed_with_diagnostic` | `unterminated_fence` | ✅ |
+| B5 | Fenced code is opaque; fence closing rules (length, tilde, indentation, info string) | `fenced_code_is_opaque`, `fence_closing_rules` | code fixtures | ✅ |
+| B1 | ATX headings, setext not supported, thematic breaks, blank runs, list items with continuations, interruption of paragraphs | `headings_follow_atx_rules`, `setext_underlines_are_not_headings_a_dash_line_is_a_thematic_break`, `thematic_breaks_and_blank_runs`, `list_items_with_continuations`, `a_new_block_interrupts_a_paragraph`, `blocks_split_a_plain_document_and_keep_their_terminators` | — | ✅ |
+| B5 | Frontmatter fields carry exact value spans; frontmatter only at the start of the file | `alias_frontmatter_fields_have_exact_value_spans`, `frontmatter_only_at_the_start_and_other_shapes` | `alias_frontmatter` | ✅ |
+| B5 | Wikilinks and embeds with target, heading, block and alias; Persian targets keep ZWNJ; malformed or escaped links are literal text | `wikilinks_and_embeds_are_parsed_with_their_parts`, `persian_link_targets_keep_zwnj`, `malformed_or_escaped_links_are_literal_text` | `zwnj_names` | ✅ |
+| B5 | Inline code hides links only with matching backtick runs | `inline_code_hides_links_only_with_matching_backtick_runs` | — | ✅ |
+| B5 | Tags follow Obsidian rules including Persian and ZWNJ; block references only at the end of a line | `tags_follow_obsidian_rules_including_persian`, `block_references_only_at_the_end_of_a_line` | `block_reference` | ✅ |
+| D4 | The line-ending convention changes spans, not structure (LF, CRLF, lone CR) | `line_endings_do_not_change_the_structure_only_the_spans`, `line_ending_convention_does_not_change_structure` | `crlf`, `lf`, `mixed_eol`, `lone_cr` | ✅ |
+| D2/B2 | A BOM is a Preamble and shifts every raw span; empty inputs parse | `bom_is_a_preamble_and_shifts_every_raw_span`, `empty_inputs` | `bom_utf8` | ✅ |
+| B6 | The parser version is recorded on the result | `the_parser_version_is_recorded` | — | ✅ |
+| B7 | Parsing is linear: hostile inputs (unclosed links, backtick runs, hashes, tags, carets, many lines) finish in bounded time | `pathological_input_does_not_blow_up` | generated hostile inputs | ✅ |
+| B1 | A Persian story with frontmatter, heading, ZWNJ, emoji, quote and code parses with exact spans | `a_persian_story_parses_with_exact_spans` | `persian_basic`, `emoji`, `mixed_script` | ✅ |
 
 ### Required fixtures (Persian and Obsidian edge cases)
 
