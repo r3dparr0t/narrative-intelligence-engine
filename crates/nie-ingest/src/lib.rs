@@ -21,7 +21,7 @@ pub use identity::{
     NewRevision, PreviousState, ReactivatedRevision, Rename, RevisionObservation, ScanOutcome,
     Tombstone,
 };
-pub use parser::{parse, ParserConfig};
+pub use parser::{parse, ParseError, ParserConfig};
 pub use scan::{
     scan, FileContent, FileEntry, ScanCoverage, ScanError, ScanIssue, ScanResult, UnobservedReason,
     UnobservedScope,
