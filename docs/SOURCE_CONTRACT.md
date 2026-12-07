@@ -7,7 +7,7 @@
 
 ### Implementation snapshot
 
-Implemented: `nie-domain` (raw/decoded source, coordinate-space spans, content hashing, content-verified offset maps bound to their source, evidence fragments, block-tree validation, continuity hypotheses, root-relative paths) and, in `nie-ingest`, the scanner with its statement of what it could not observe (DEC-008), identity matching (rules of §5.3, revisions and reverts, renames, tombstones, continuity hypotheses, unobserved paths), and the Markdown/Obsidian parser for the subset of DEC-009. Not yet implemented: SQLite storage, blob-store integration, the human judgements that accept or reject a hypothesis, normalization and derived views, and the browser UI of PRODUCT_REQUIREMENTS. The §11 register marks each invariant's tests **✅ implemented** or **⏳ planned**; that column, not a count of tests, is the status of each invariant. The presence of code or tests does not by itself mean an item has been verified or accepted.
+Implemented: `nie-domain` (raw/decoded source, coordinate-space spans, content hashing, content-verified offset maps bound to their source, evidence fragments, block-tree validation, continuity hypotheses, root-relative paths, revision status and document lifecycle); in `nie-ingest`, the scanner with its statement of what it could not observe (DEC-008), identity matching (§5.3), and the Markdown/Obsidian parser for the subset of DEC-009; and `nie-storage` (Milestone 0, step C): the content-addressed blob store, the SQLite schema v1, atomic scan commits, reload with re-validation, and `verify` (DEC-010). Not yet implemented: the composition root that wires scan, identity, parse and commit together, the human judgements that accept or reject a hypothesis, normalization and derived views, and the browser UI of PRODUCT_REQUIREMENTS. The §11 register marks each invariant's tests **✅ implemented** or **⏳ planned**; that column, not a count of tests, is the status of each invariant. The presence of code or tests does not by itself mean an item has been verified or accepted.
 
 ---
 
@@ -212,7 +212,7 @@ Every row below must map to at least one test that fails when the invariant is b
 | D2/D3 | BOM recorded, Decoded = Raw − BOM | `bom_shifts_decoded_offsets_exactly` | `bom_utf8` | ✅ |
 | D4 | CRLF/LF/CR preserved | `line_endings_survive_roundtrip` | `crlf`, `lf`, `mixed_eol`, `lone_cr` | ✅ |
 | D6 | NUL bytes flagged | `nul_bytes_mark_binary_suspect` | `nul_inside` | ✅ |
-| D7 | Oversized files get a `too_large` revision, no blob, no parse | `oversized_file_gets_too_large_revision_without_blob` | generated oversize file | ⏳ |
+| D7 | Oversized files get a `too_large` revision, no blob, no parse | `oversized_revision_has_no_blob_and_cannot_be_reconstructed` | oversized payload | ✅ |
 | M1 | Offset map covers its view, no overlap | `offsetmap_is_total_and_sorted` | property test | ✅ |
 | M2 | Derived→Decoded returns covering ranges | `collapsed_mapping_covers_all_sources` | `arabic_yeh_kaf`, `digits_mixed` | ✅ |
 | M2/Exact | Exact mappings are content-verified and single-range | `exact_mapping_rejects_content_mismatch_and_multiple_ranges` | ASCII, Persian, discontiguous-source fixture | ✅ |
@@ -237,12 +237,12 @@ Every row below must map to at least one test that fails when the invariant is b
 | B6 | Parser is deterministic | `parse_twice_identical` | all fixtures | ✅ |
 | E2 | Cached excerpt equals source | `evidence_excerpt_verifies_against_blob` | `persian_basic`, `emoji` | ⏳ storage (R3); the source-level check is E2 below |
 | R1 | Vault is never modified | `scan_leaves_vault_bytes_and_mtimes_unchanged` | read-only fixture directory | ✅ |
-| R2 | Database inside a vault root is refused | `db_path_inside_vault_is_rejected` | — | ⏳ |
-| R3 | Reconstruction works after source deletion | `reconstruct_after_source_deleted` | scan-sequence fixture | ⏳ |
+| R2 | Database inside a vault root is refused | `db_path_inside_vault_is_rejected` | — | ✅ |
+| R3 | Reconstruction works after source deletion | `reconstruct_after_source_deleted` | scan-sequence fixture | ✅ |
 | P1 | Unchanged rescan is a no-op | `rescan_unchanged_creates_nothing` | — | ✅ |
 | P2 | Clean rebuild is content-identical | `clean_scan_is_reproducible_and_input_order_does_not_matter` | all fixtures | ✅ |
-| P3 | Interrupted scan leaves consistent state | `interrupted_scan_is_atomic_per_revision` | fault-injection | ⏳ |
-| C1 | Crate edges are enforced | `domain_has_no_io_or_nie_dependencies`, `ingest_depends_only_on_domain_and_whitelisted_crates` (storage half: `forbidden_dependency_edges_fail_build`) | `cargo metadata` | ✅ domain, ingest; ⏳ storage |
+| P3 | Interrupted scan leaves consistent state | `interrupted_scan_is_atomic_per_revision` | fault-injection | ✅ |
+| C1 | Crate edges are enforced | `domain_has_no_io_or_nie_dependencies`, `ingest_depends_only_on_domain_and_whitelisted_crates` | `cargo metadata` | ✅ |
 | C3 | Domain constructors reject invalid values | `compile_fail` doctest on `Span::new`; validating constructors tested per type | — | ✅ |
 | M7 | Derived spans and mapped results are bound to their map and source | `derived_span_from_another_map_is_rejected` | — | ✅ |
 | M6/E1 | Evidence keeps exact fragments; the hull is display-only | `fragments_are_exact_and_the_hull_is_display_only` | gap-in-source fixture | ✅ |
@@ -296,6 +296,19 @@ Every row below must map to at least one test that fails when the invariant is b
 | B6 | The parser version is recorded on the result | `the_parser_version_is_recorded` | — | ✅ |
 | B7 | Parsing is linear: hostile inputs (unclosed links, backtick runs, hashes, tags, carets, many lines) finish in bounded time | `pathological_input_does_not_blow_up` | generated hostile inputs | ✅ |
 | B1 | A Persian story with frontmatter, heading, ZWNJ, emoji, quote and code parses with exact spans | `a_persian_story_parses_with_exact_spans` | `persian_basic`, `emoji`, `mixed_script` | ✅ |
+| P3 | A decoded revision must come with a parse that covers its bytes; a parse for another revision, or for a non-decoded one, is refused | `decoded_revision_without_parse_is_refused`, `a_parse_for_the_wrong_revision_is_refused`, `a_parse_of_other_bytes_is_refused`, `inconsistent_payloads_are_refused` | — | ✅ |
+| R3 | Blobs are content-addressed, written atomically (also under racing writers), idempotent, and verified on every read | `blob_roundtrip_bytes_are_exact`, `blob_put_is_idempotent_and_content_addressed`, `blob_get_detects_corruption`, `blob_get_reports_a_missing_blob`, `blob_writes_leave_no_temporary_files_even_when_racing`, `a_large_blob_round_trips`, `opening_twice_keeps_existing_blobs` | blob samples | ✅ |
+| R2 | The data directory may neither contain nor be contained by a vault, also through symlinks; nothing is created by a refused attempt | `db_path_inside_vault_is_rejected`, `a_symlink_cannot_smuggle_the_data_directory_into_the_vault` | — | ✅ |
+| DEC-001 | A tombstoned document cannot be renamed, revised, reactivated or tombstoned again, also in storage | `a_tombstoned_document_cannot_be_changed_automatically` | scan-sequence fixture | ✅ |
+| I4 | Revisions are unique per (document, hash) in the database; reactivating another document's revision is refused | `revision_unique_per_document_by_hash`, `reactivating_another_documents_revision_is_refused` | — | ✅ |
+| I8 | One live document per path is enforced by the database; a tombstone frees its path inside the same commit | `one_live_document_per_path_is_enforced_by_the_database`, `tombstone_keeps_everything_and_frees_the_path_in_the_same_commit` | scan-sequence fixture | ✅ |
+| I3/B2 | Block kinds, spans, fields, children and diagnostics round-trip exactly (with and without a BOM); a reloaded parse is re-validated against the bytes | `block_kinds_roundtrip_exactly`, `a_reloaded_parse_is_revalidated_against_the_bytes` | every block kind | ✅ |
+| I3 | Another parser version adds a parse and keeps the old one | `another_parser_version_adds_a_parse_and_keeps_the_old_one` | — | ✅ |
+| D7 | An oversized revision stores no bytes, cannot be reconstructed, and still has identity | `oversized_revision_has_no_blob_and_cannot_be_reconstructed` | oversized payload | ✅ |
+| D1/D6 | Undecodable and binary-suspect revisions keep their bytes and have no parse | `undecodable_and_binary_revisions_keep_their_bytes_and_have_no_parse` | `invalid_utf8`, `nul_inside` | ✅ |
+| Schema | Fresh database has the schema and version; reopening keeps data; a newer database is refused | `open_creates_the_layout_and_schema`, `reopening_keeps_the_data_and_the_version`, `a_database_from_a_newer_build_is_refused` | — | ✅ |
+| P3 | verify() finds missing and corrupt blobs, invalid active revisions and decoded revisions without a parse | `verify_finds_missing_and_corrupt_blobs_and_broken_rows` | — | ✅ |
+| I5 | Observations are logged per scan; hypotheses round-trip with basis, rank, rule and review state | `observations_are_logged_per_scan`, `continuity_hypotheses_round_trip` | — | ✅ |
 
 ### Required fixtures (Persian and Obsidian edge cases)
 

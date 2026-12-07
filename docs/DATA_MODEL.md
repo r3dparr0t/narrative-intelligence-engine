@@ -114,7 +114,7 @@ Fields:
 - `raw_start`, `raw_end` — half-open byte span in the raw file bytes;
 - `metadata_json`.
 
-Offsets are raw file bytes (contract §2). The decoded text (raw minus BOM, no normalization, no line-ending conversion) and any normalized view are derived, and a derived view carries an offset map back to decoded text. Keep tests for Persian combining characters, ZWNJ, emoji, and mixed scripts. Obsidian syntax inside `code` and `unparsed` blocks is never interpreted.
+In the physical schema (DEC-010) blocks belong to a **parse** of a revision (revision plus parser version), not to the revision directly, so reprocessing under a new parser adds a parse and never rewrites the old one (contract I3). Offsets are raw file bytes (contract §2). The decoded text (raw minus BOM, no normalization, no line-ending conversion) and any normalized view are derived, and a derived view carries an offset map back to decoded text. Keep tests for Persian combining characters, ZWNJ, emoji, and mixed scripts. Obsidian syntax inside `code` and `unparsed` blocks is never interpreted.
 
 ### 2.4 Entity
 

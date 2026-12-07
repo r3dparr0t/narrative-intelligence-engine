@@ -14,6 +14,7 @@ Canonical design documents live here, in git. The Dropbox folder `Narrative-Inte
 | `decisions/DEC-007.md` | Proposed: block-level story membership and revisions |
 | `decisions/DEC-008.md` | Unobserved is not absent (accepted) |
 | `decisions/DEC-009.md` | Proposed: Milestone 0 parser grammar choices and known limits |
+| `decisions/DEC-010.md` | Proposed: Milestone 0 storage design |
 | `reviews/` | Implementation reviews and their resolutions |
 | `SEARCH_DESIGN.md`, `ROADMAP.md` | Not yet in git. Copy them unchanged from the Dropbox folder |
 
