@@ -17,7 +17,7 @@ mod scan;
 
 pub use config::{IdentityConfig, ScanConfig};
 pub use identity::{
-    match_identity, DocumentLifecycle, IdGenerator, IdentityError, KnownDocument, KnownRevision, NewDocument,
+    match_identity, IdGenerator, IdentityError, KnownDocument, KnownRevision, NewDocument,
     NewRevision, PreviousState, ReactivatedRevision, Rename, RevisionObservation, ScanOutcome,
     Tombstone,
 };
@@ -26,3 +26,6 @@ pub use scan::{
     scan, FileContent, FileEntry, ScanCoverage, ScanError, ScanIssue, ScanResult, UnobservedReason,
     UnobservedScope,
 };
+
+// The lifecycle of a document is a domain concept; it stays reachable from here.
+pub use nie_domain::DocumentLifecycle;

@@ -1,0 +1,92 @@
+use std::path::PathBuf;
+
+use nie_domain::{BlockTreeError, DocumentId, RevisionId, SourceRootId};
+
+use crate::blob::BlobError;
+
+/// Why a store operation failed. Nothing is partially applied when an error is returned from
+/// a commit (SOURCE_CONTRACT P3).
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// SQLite reported an error (constraint violations included).
+    #[error("database error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    /// The blob store failed.
+    #[error("blob store error: {0}")]
+    Blob(#[from] BlobError),
+    /// A filesystem error outside the blob store.
+    #[error("I/O error at {path}: {source}")]
+    Io {
+        /// Where it happened.
+        path: PathBuf,
+        /// The underlying error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The data directory and a vault root contain one another (contract R2).
+    #[error("the data directory {data_dir} and the vault {vault} overlap; NIE's data must live outside every vault")]
+    VaultOverlap {
+        /// The data directory (canonical).
+        data_dir: PathBuf,
+        /// The vault root (canonical).
+        vault: PathBuf,
+    },
+    /// The database was written by a newer NIE.
+    #[error("the database has schema version {found} but this build supports up to {supported}")]
+    SchemaTooNew {
+        /// Version found in the database.
+        found: i64,
+        /// Highest version this build knows.
+        supported: i64,
+    },
+    /// The source root is not registered.
+    #[error("source root {0} is not registered")]
+    UnknownRoot(SourceRootId),
+    /// A document is not in the store.
+    #[error("document {0} is not in the store")]
+    UnknownDocument(DocumentId),
+    /// The document is tombstoned. A tombstone is terminal for automatic processing (DEC-001),
+    /// so it cannot be renamed, revised, reactivated or tombstoned again.
+    #[error("document {0} is tombstoned and cannot be changed automatically")]
+    NotLive(DocumentId),
+    /// A revision is not in the store, or does not belong to the document it was named with.
+    #[error("revision {0} is not in the store (or belongs to another document)")]
+    UnknownRevision(RevisionId),
+    /// A decoded revision was committed without its parse (contract P3).
+    #[error("decoded revision {0} has no parse in this commit")]
+    MissingParse(RevisionId),
+    /// A parse was supplied for a revision that is not a freshly decoded one in this commit,
+    /// or for a revision whose status does not allow parsing.
+    #[error("revision {0} cannot take a parse here")]
+    UnexpectedParse(RevisionId),
+    /// A revision payload is internally inconsistent (for example a wrong BOM length).
+    #[error("invalid revision payload for {revision}: {reason}")]
+    InvalidPayload {
+        /// The revision.
+        revision: RevisionId,
+        /// What is wrong.
+        reason: String,
+    },
+    /// The revision has no stored bytes (an oversized file keeps only its hash).
+    #[error("revision {0} has no stored bytes")]
+    NoBytes(RevisionId),
+    /// A stored row could not be read back (corruption or a bug).
+    #[error("corrupt row: {0}")]
+    CorruptRow(String),
+    /// A reloaded block tree does not match the stored bytes.
+    #[error("stored block tree is invalid: {0}")]
+    BlockTree(#[from] BlockTreeError),
+}
+
+/// A problem found by [`Store::verify`](crate::Store::verify).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IntegrityProblem {
+    /// A document's active revision is missing or belongs to another document.
+    ActiveRevisionInvalid(DocumentId),
+    /// A revision that should have its bytes has no blob.
+    BlobMissing(RevisionId),
+    /// A blob's bytes do not hash to its name.
+    BlobCorrupt(RevisionId),
+    /// A decoded revision has no parse at all.
+    DecodedRevisionWithoutParse(RevisionId),
+}

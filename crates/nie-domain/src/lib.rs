@@ -25,6 +25,7 @@ mod ids;
 mod offset_map;
 mod source;
 mod span;
+mod status;
 mod vault_path;
 
 pub use block::{
@@ -41,4 +42,5 @@ pub use ids::{DocumentId, RevisionId, SourceRootId};
 pub use offset_map::{Fidelity, MappedSource, OffsetMap, OffsetMapError, SegmentSpec};
 pub use source::{DecodeError, DecodeFailure, DecodedSource, RawSource};
 pub use span::{Decoded, DecodedSpan, Derived, DerivedSpan, Raw, RawSpan, Space, Span, SpanError};
+pub use status::{DocumentLifecycle, RevisionStatus};
 pub use vault_path::{VaultPath, VaultPathError};

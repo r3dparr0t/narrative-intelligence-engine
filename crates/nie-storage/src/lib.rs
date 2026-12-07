@@ -1,0 +1,31 @@
+//! # nie-storage
+//!
+//! Persistence for the Narrative Intelligence Engine (SOURCE_CONTRACT §8, §9, §10).
+//!
+//! * a content-addressed **blob store** holding the exact raw bytes of every revision, so
+//!   reconstruction never depends on the vault (R3);
+//! * a **SQLite** database with explicit migrations;
+//! * **atomic scan commits**: a revision, its parse and everything else a scan decided are
+//!   written in one transaction or not at all (P3);
+//! * the guarantee that NIE's data never lives inside a vault (R2).
+//!
+//! This crate depends on `nie-domain` only. It does not know about scanning or parsing: the
+//! composition root turns a scan's outcome into a [`ScanCommit`].
+
+#![forbid(unsafe_code)]
+
+mod blob;
+mod codec;
+mod commit;
+mod error;
+mod schema;
+mod store;
+
+pub use blob::{BlobError, BlobStore};
+pub use commit::{
+    NewDocumentRecord, ObservationRecord, ParseRecord, Reactivation, RenameRecord, RevisionPayload,
+    RevisionRecord, ScanCommit, ScanReceipt, TombstoneRecord,
+};
+pub use error::{IntegrityProblem, StoreError};
+pub use schema::SCHEMA_VERSION;
+pub use store::{Store, StoredDocument, BLOB_DIR, DATABASE_FILE, StoredHypothesis, StoredObservation, StoredRevision};

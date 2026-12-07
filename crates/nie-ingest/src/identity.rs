@@ -3,7 +3,7 @@ use std::time::SystemTime;
 
 use nie_domain::{
     ContentHash, ContinuityBasis, ContinuityHypothesis, ContinuityKind, ContinuityRank,
-    DocumentId, RevisionId, SourceRootId, VaultPath,
+    DocumentId, DocumentLifecycle, RevisionId, SourceRootId, VaultPath,
 };
 
 use crate::config::IdentityConfig;
@@ -303,15 +303,6 @@ pub struct KnownRevision {
     pub revision_id: RevisionId,
     /// Hash over the raw bytes.
     pub content_hash: ContentHash,
-}
-
-/// Whether a document is currently observed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DocumentLifecycle {
-    /// Observed at the previous scan.
-    Live,
-    /// Observed absent. Terminal for automatic processing (DEC-001).
-    Tombstoned,
 }
 
 /// What one scan changes. Plain values for the CLI to hand to storage (C2).

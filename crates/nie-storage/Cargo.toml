@@ -1,0 +1,20 @@
+[package]
+name = "nie-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "NIE storage: SQLite schema and migrations, content-addressed blob store, transactional scan commits"
+
+# Whitelist enforced by tests/dependency_edges.rs. Storage depends on the domain only:
+# never on nie-ingest (SOURCE_CONTRACT §10, C1). It stores and returns facts; it does not
+# interpret text, parse Markdown or decide identity.
+[dependencies]
+nie-domain = { path = "../nie-domain" }
+rusqlite = { version = "=0.32.1", features = ["bundled"] }
+serde_json = "1"
+thiserror = "1"
+uuid = { version = "=1.10.0", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+serde_json = "1"

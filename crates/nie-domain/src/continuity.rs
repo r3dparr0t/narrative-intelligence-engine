@@ -60,7 +60,7 @@ pub struct ContinuityHypothesis {
     basis: Vec<ContinuityBasis>,
     rank: ContinuityRank,
     review_state: ReviewState,
-    rule: &'static str,
+    rule: String,
 }
 
 /// Why a hypothesis could not be built.
@@ -87,7 +87,7 @@ impl ContinuityHypothesis {
         kind: ContinuityKind,
         basis: Vec<ContinuityBasis>,
         rank: ContinuityRank,
-        rule: &'static str,
+        rule: impl Into<String>,
     ) -> Result<Self, ContinuityError> {
         if from == to {
             return Err(ContinuityError::SameDocument);
@@ -116,7 +116,7 @@ impl ContinuityHypothesis {
             basis,
             rank,
             review_state: ReviewState::Unreviewed,
-            rule,
+            rule: rule.into(),
         })
     }
 
@@ -145,7 +145,14 @@ impl ContinuityHypothesis {
         self.review_state
     }
     /// Identifier of the matching rule that proposed it (provenance).
-    pub fn rule(&self) -> &'static str {
-        self.rule
+    pub fn rule(&self) -> &str {
+        &self.rule
+    }
+
+    /// The same hypothesis in another review state. Used when reloading persisted
+    /// hypotheses; a human judgement record accompanies any real change (DEC-001).
+    pub fn with_review_state(mut self, review_state: ReviewState) -> Self {
+        self.review_state = review_state;
+        self
     }
 }

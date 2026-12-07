@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/nie-domain",
     "crates/nie-ingest",
+    "crates/nie-storage",
 ]
 
 [workspace.package]
