@@ -213,14 +213,14 @@ Do not introduce a distributed queue or microservices for a single-user local ap
 
 ## 5. Crate boundaries
 
-Milestone 0 uses three library crates plus a CLI binary (contract §10). Dependency edges are enforced by tests.
+Milestone 0 uses three library crates plus a composition-root crate, `nie-app` (contract §10, DEC-011). Dependency edges are enforced by tests.
 
 | Crate | Owns | Must not own |
 |---|---|---|
 | `nie-domain` | IDs, hashes, `VaultPath`, `RawSource`/`DecodedSource`, coordinate-space spans, `OffsetMap`, `EvidenceFragments`, `BlockTree`/`ParsedDocument`, `ContinuityHypothesis`, invariants | filesystem, SQLite, HTTP, model SDKs, any other NIE crate |
 | `nie-ingest` | scanning, decoding orchestration, parsing, identity matching | persistence, narrative truth decisions |
 | `nie-storage` | SQLite schema and migrations, content-addressed blob store, atomic scan commits, reload with re-validation (DEC-010) | business interpretation, text parsing, identity decisions, any dependency on `nie-ingest` |
-| `nie-cli` | wiring and commands (composition root) | domain logic |
+| `nie-app` | wiring of scan, identity, parsing and storage (composition root); later the local web server | domain logic |
 
 Deferred until their milestone needs them (their concepts remain part of the design, their crates do not exist yet): `nie-index` (Tantivy), `nie-analysis` (extractors and candidate generation), `nie-discovery` (guided/autonomous workflows), `nie-graph` (projections and traversals), `nie-api` (Axum routes). Normalization has no crate of its own yet; where it lives is an open decision (contract §13 item 17).
 

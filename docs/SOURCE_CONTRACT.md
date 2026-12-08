@@ -7,7 +7,7 @@
 
 ### Implementation snapshot
 
-Implemented: `nie-domain` (raw/decoded source, coordinate-space spans, content hashing, content-verified offset maps bound to their source, evidence fragments, block-tree validation, continuity hypotheses, root-relative paths, revision status and document lifecycle); in `nie-ingest`, the scanner with its statement of what it could not observe (DEC-008), identity matching (§5.3), and the Markdown/Obsidian parser for the subset of DEC-009; and `nie-storage` (Milestone 0, step C): the content-addressed blob store, the SQLite schema v1, atomic scan commits, reload with re-validation, and `verify` (DEC-010). Not yet implemented: the composition root that wires scan, identity, parse and commit together, the human judgements that accept or reject a hypothesis, normalization and derived views, and the browser UI of PRODUCT_REQUIREMENTS. The §11 register marks each invariant's tests **✅ implemented** or **⏳ planned**; that column, not a count of tests, is the status of each invariant. The presence of code or tests does not by itself mean an item has been verified or accepted.
+Implemented: `nie-domain`; in `nie-ingest`, the scanner (DEC-008), identity matching (§5.3) and the Markdown/Obsidian parser (DEC-009); `nie-storage` (blob store, SQLite schema v1, atomic scan commits, reload with re-validation; DEC-010); and the composition root `nie-app` (Milestone 0, step D): `App::ingest` wires them into one operation, with vault registration and relocation (DEC-011). Not yet implemented: the local web server and the browser UI of PRODUCT_REQUIREMENTS, the human judgements that accept or reject a hypothesis, normalization and derived views, search, and Story tables. The §11 register marks each invariant's tests **✅ implemented** or **⏳ planned**; that column, not a count of tests, is the status of each invariant. The presence of code or tests does not by itself mean an item has been verified or accepted.
 
 ---
 
@@ -185,7 +185,7 @@ The accepted identity procedure is defined by [DEC-001](decisions/DEC-001.md) an
 ```text
 nie-domain   <-  nie-ingest
 nie-domain   <-  nie-storage
-nie-cli      ->  nie-domain, nie-ingest, nie-storage     (composition root)
+nie-app      ->  nie-domain, nie-ingest, nie-storage     (composition root)
 ```
 
 | Crate | Owns | Must not |
@@ -193,7 +193,7 @@ nie-cli      ->  nie-domain, nie-ingest, nie-storage     (composition root)
 | `nie-domain` | IDs, `RawSpan`/`DecodedSpan`/`DerivedSpan`, `RawSource`/`DecodedSource`, `VaultPath`, `OffsetMap`, `EvidenceFragments`, `BlockTree`/`ParsedDocument`, `ContinuityHypothesis`, invariant-checking constructors | do I/O, touch SQLite, depend on any other NIE crate, depend on an async runtime |
 | `nie-ingest` | scanning, decoding, parsing, identity matching | depend on `nie-storage`, depend on SQLite, write to disk |
 | `nie-storage` | SQLite schema, migrations, repositories, blob store | interpret text, parse Markdown, decide identity |
-| `nie-cli` | wiring, commands, configuration | contain domain logic |
+| `nie-app` | wiring of scan, identity, parsing and storage; configuration; later the local web server | contain domain logic |
 
 - **C1.** These dependency edges are enforced by a test that inspects `cargo metadata` and fails when a forbidden edge appears.
 - **C2.** `nie-ingest` returns plain values (`ScanResult`, `ParsedDocument`). It never receives a repository handle.
@@ -309,6 +309,16 @@ Every row below must map to at least one test that fails when the invariant is b
 | Schema | Fresh database has the schema and version; reopening keeps data; a newer database is refused | `open_creates_the_layout_and_schema`, `reopening_keeps_the_data_and_the_version`, `a_database_from_a_newer_build_is_refused` | — | ✅ |
 | P3 | verify() finds missing and corrupt blobs, invalid active revisions and decoded revisions without a parse | `verify_finds_missing_and_corrupt_blobs_and_broken_rows` | — | ✅ |
 | I5 | Observations are logged per scan; hypotheses round-trip with basis, rank, rule and review state | `observations_are_logged_per_scan`, `continuity_hypotheses_round_trip` | — | ✅ |
+| P3/R3 | End to end: a real vault is ingested; stored blocks equal a fresh parse; bytes and parse survive deletion of the vault and reopening | `first_ingest_stores_documents_blocks_and_bytes`, `reconstruct_after_the_vault_is_deleted`, `identities_and_history_survive_reopening` | Persian names, BOM, CRLF, ZWNJ | ✅ |
+| P1 | End to end: an unchanged vault ingests as no change; every ingest is one scan run with its own observations | `a_second_ingest_of_an_unchanged_vault_changes_nothing`, `every_ingest_is_one_scan_run_with_its_own_observations` | — | ✅ |
+| I4/I8/DEC-001 | End to end: edit, revert, rename, delete, and return are handled across scans; a returning path is a new document with a revival hypothesis | `edit_revert_rename_delete_and_return_across_scans` | scan-sequence on a real vault | ✅ |
+| DEC-008 | End to end: symlinks, configuration exclusions and unreadable directories tombstone nothing | `a_symlink_replacing_a_directory_does_not_tombstone_its_documents`, `changing_the_ignore_list_does_not_tombstone_documents`, `an_unreadable_directory_does_not_tombstone_its_documents` | symlink, ignore list, permissions (non-root) | ✅ |
+| D1/D6/D7 | End to end: oversized files keep identity with a hash only; undecodable and binary files keep their bytes without a parse | `an_oversized_file_keeps_its_identity_and_stores_only_its_hash`, `undecodable_files_are_stored_but_not_parsed` | oversized, invalid UTF-8, UTF-16, NUL | ✅ |
+| R1 | End to end: ingesting never touches the vault (files, directories, times, bytes) | `ingest_never_touches_the_vault` | — | ✅ |
+| R4/I1 | The vault folder can move without changing any identity; a missing folder is an error that changes nothing | `the_vault_can_move_without_losing_identity` | — | ✅ |
+| R2 | Vaults are validated on registration and relocation: not twice, only directories, never overlapping the data directory; roots already stored are re-checked on open | `vault_registration_is_checked`, `roots_are_listed_and_can_be_relocated`, `a_vault_inside_the_data_directory_cannot_be_registered_or_relocated_there`, `opening_refuses_a_stored_root_that_now_overlaps_the_data_directory` | — | ✅ |
+| I1 | Spellings differing only in Yeh/Kaf or ZWNJ are different documents; identical files are two documents sharing one blob | `spellings_that_differ_only_in_yeh_and_kaf_are_different_documents`, `identical_files_are_two_documents_sharing_one_blob` | `arabic_yeh_kaf`, `zwnj_names` | ✅ |
+| C1 | The composition root depends on NIE crates and a short whitelist only | `app_depends_only_on_nie_crates_and_whitelisted_libraries` | `cargo metadata` | ✅ |
 
 ### Required fixtures (Persian and Obsidian edge cases)
 
@@ -343,7 +353,7 @@ These are the choices made in this draft that deserve explicit approval or chang
 7. **Path and content both changed → new document; hypothesis only when similarity is configured** — resolved by DEC-002.
 8. **Raw bytes stored in NIE's own blob store** for exact reconstruction (R3). This costs disk space (roughly the vault's size per distinct revision) and buys independence from the vault.
 9. **No grapheme-alignment guarantee** (S5).
-10. **Three library crates plus a CLI binary** (§10).
+10. **Three library crates plus a composition-root crate, `nie-app`** (§10; DEC-011 proposes the name).
 11. **Maximum file size: 16 MiB** — a guard, not a practical limit; oversized files get a `too_large` revision (D7). Resolved by DEC-005.
 12. **Concepts complete, schema staged:** §12 fixes the conceptual boundaries now, and database tables for them arrive with the milestone that needs them. Story (DEC-006) follows the same staged approach: its concepts and invariants are decided, its tables arrive later.
 
