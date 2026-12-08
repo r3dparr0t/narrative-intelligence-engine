@@ -28,4 +28,4 @@ pub use commit::{
 };
 pub use error::{IntegrityProblem, StoreError};
 pub use schema::SCHEMA_VERSION;
-pub use store::{Store, StoredDocument, BLOB_DIR, DATABASE_FILE, StoredHypothesis, StoredObservation, StoredRevision};
+pub use store::{Store, StoredDocument, StoredRoot, BLOB_DIR, DATABASE_FILE, StoredHypothesis, StoredObservation, StoredRevision};

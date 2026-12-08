@@ -32,6 +32,16 @@ const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 pub struct Store {
     connection: Connection,
     blobs: BlobStore,
+    data_dir: PathBuf,
+}
+
+/// A registered source root (a vault folder).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredRoot {
+    /// Its identity. Documents are stored relative to it, so the folder can move.
+    pub source_root_id: SourceRootId,
+    /// Where the folder currently is, as the user gave it.
+    pub display_path: String,
 }
 
 /// A document as stored.
@@ -470,7 +480,16 @@ impl Store {
         connection.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
         connection.pragma_update(None, "synchronous", "FULL")?;
         migrate(&connection)?;
-        Ok(Self { connection, blobs })
+        let store = Self {
+            connection,
+            blobs,
+            data_dir: data,
+        };
+        // Roots already registered are held to R2 as well.
+        for root in store.roots()? {
+            store.check_vault_outside_data(&root.display_path)?;
+        }
+        Ok(store)
     }
 
     /// The schema version recorded in the database.
@@ -480,18 +499,67 @@ impl Store {
             .pragma_query_value(None, "user_version", |row| row.get(0))?)
     }
 
-    /// Register a source root (idempotent).
+    /// A vault folder that exists must neither contain nor be contained by the data directory
+    /// (contract R2). Roots are checked when they are registered or moved, not only at open.
+    fn check_vault_outside_data(&self, display_path: &str) -> Result<(), StoreError> {
+        if let Ok(vault) = fs::canonicalize(display_path) {
+            if self.data_dir.starts_with(&vault) || vault.starts_with(&self.data_dir) {
+                return Err(StoreError::VaultOverlap {
+                    data_dir: self.data_dir.clone(),
+                    vault,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Register a source root (idempotent). Refused when the folder overlaps the data
+    /// directory (contract R2).
     pub fn register_root(
         &mut self,
         id: SourceRootId,
         display_path: &str,
         now_ms: i64,
     ) -> Result<(), StoreError> {
+        self.check_vault_outside_data(display_path)?;
         self.connection.execute(
             "INSERT OR IGNORE INTO source_root (source_root_id, display_path, registered_at) VALUES (?1, ?2, ?3)",
             params![id.as_uuid().to_string(), display_path, now_ms],
         )?;
         Ok(())
+    }
+
+    /// The folder of an existing root moved. Identities are root-relative, so no document
+    /// changes. Refused when the new folder overlaps the data directory.
+    pub fn set_root_path(&mut self, id: SourceRootId, display_path: &str) -> Result<(), StoreError> {
+        self.check_vault_outside_data(display_path)?;
+        let changed = self.connection.execute(
+            "UPDATE source_root SET display_path = ?2 WHERE source_root_id = ?1",
+            params![id.as_uuid().to_string(), display_path],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::UnknownRoot(id));
+        }
+        Ok(())
+    }
+
+    /// Every registered root, in registration order.
+    pub fn roots(&self) -> Result<Vec<StoredRoot>, StoreError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT source_root_id, display_path FROM source_root ORDER BY registered_at, rowid")?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        let mut roots = Vec::new();
+        for row in rows {
+            let (id, display_path) = row?;
+            roots.push(StoredRoot {
+                source_root_id: Uuid::parse_str(&id)
+                    .map(SourceRootId::from_uuid)
+                    .map_err(|_| corrupt(format!("`{id}` is not a source root id")))?,
+                display_path,
+            });
+        }
+        Ok(roots)
     }
 
     /// Apply everything a scan decided, atomically (contract P3).

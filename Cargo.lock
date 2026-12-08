@@ -235,6 +235,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "nie-app"
+version = "0.1.0"
+dependencies = [
+ "nie-domain",
+ "nie-ingest",
+ "nie-storage",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "nie-domain"
 version = "0.1.0"
 dependencies = [
@@ -566,6 +579,9 @@ name = "uuid"
 version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "81dfa00651efa65069b0b6b651f4aaa31ba9e3c3ce0137aaad053604ee7e0314"
+dependencies = [
+ "getrandom 0.2.17",
+]
 
 [[package]]
 name = "vcpkg"

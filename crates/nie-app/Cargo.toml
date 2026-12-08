@@ -1,0 +1,19 @@
+[package]
+name = "nie-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "NIE composition root: wires scan, identity, parsing and storage together"
+
+# The composition root is the only crate allowed to depend on all the others (SOURCE_CONTRACT §10).
+# Whitelist enforced by tests/dependency_edges.rs.
+[dependencies]
+nie-domain = { path = "../nie-domain" }
+nie-ingest = { path = "../nie-ingest" }
+nie-storage = { path = "../nie-storage" }
+thiserror = "1"
+uuid = { version = "=1.10.0", default-features = false, features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+serde_json = "1"

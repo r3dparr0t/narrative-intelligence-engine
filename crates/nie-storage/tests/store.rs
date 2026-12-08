@@ -893,3 +893,64 @@ fn a_parse_of_other_bytes_is_refused() {
     assert!(matches!(err, StoreError::InvalidPayload { .. }), "{err:?}");
     assert_eq!(fx.count("document"), 0);
 }
+
+// ---- roots ------------------------------------------------------------------------------
+
+#[test]
+fn roots_are_listed_and_can_be_relocated() {
+    let mut fx = Fx::new();
+    let other = SourceRootId::from_uuid(Uuid::from_u128(8));
+    fx.store.register_root(other, "/second", 2).unwrap();
+    let roots = fx.store.roots().unwrap();
+    assert_eq!(roots.len(), 2);
+    assert_eq!(roots[0].source_root_id, fx.root);
+    assert_eq!(roots[0].display_path, "/vault");
+    assert_eq!(roots[1].display_path, "/second");
+
+    // Moving the folder on disk is a relocation of the same root: identities are root-relative.
+    add_doc(&mut fx, 1, 1, "a.md", A);
+    fx.store.set_root_path(fx.root, "/new/place").unwrap();
+    assert_eq!(fx.store.roots().unwrap()[0].display_path, "/new/place");
+    assert_eq!(fx.store.documents(fx.root).unwrap()[0].path, vp("a.md"), "no document changes");
+
+    let stranger = SourceRootId::from_uuid(Uuid::from_u128(999));
+    assert!(matches!(fx.store.set_root_path(stranger, "/x"), Err(StoreError::UnknownRoot(r)) if r == stranger));
+}
+
+#[test]
+fn a_vault_inside_the_data_directory_cannot_be_registered_or_relocated_there() {
+    // R2 holds for roots added after the store was opened, too.
+    let mut fx = Fx::new();
+    let inside = fx.data.join("my-vault");
+    fs::create_dir_all(&inside).unwrap();
+    let new_root = SourceRootId::from_uuid(Uuid::from_u128(8));
+    let err = fx.store.register_root(new_root, inside.to_str().unwrap(), 3).unwrap_err();
+    assert!(matches!(err, StoreError::VaultOverlap { .. }), "{err:?}");
+    let err = fx.store.set_root_path(fx.root, inside.to_str().unwrap()).unwrap_err();
+    assert!(matches!(err, StoreError::VaultOverlap { .. }), "{err:?}");
+    // The data directory itself, and a parent of it, are just as wrong.
+    assert!(matches!(fx.store.register_root(new_root, fx.data.to_str().unwrap(), 3), Err(StoreError::VaultOverlap { .. })));
+    assert!(matches!(fx.store.register_root(new_root, fx.data.parent().unwrap().to_str().unwrap(), 3), Err(StoreError::VaultOverlap { .. })));
+    assert_eq!(fx.store.roots().unwrap().len(), 1);
+}
+
+#[test]
+fn opening_refuses_a_stored_root_that_now_overlaps_the_data_directory() {
+    // R2 is re-checked on open for roots already in the database (the data directory may have
+    // been moved, or the database edited by hand).
+    let dir = tempdir().unwrap();
+    let data = dir.path().join("data");
+    let vault = dir.path().join("vault");
+    fs::create_dir_all(&vault).unwrap();
+    let root = SourceRootId::from_uuid(Uuid::from_u128(7));
+    {
+        let mut store = Store::open(&data, &[]).unwrap();
+        store.register_root(root, vault.to_str().unwrap(), 1).unwrap();
+    }
+    assert!(Store::open(&data, &[]).is_ok());
+
+    let conn = rusqlite::Connection::open(data.join(DATABASE_FILE)).unwrap();
+    conn.execute("UPDATE source_root SET display_path = ?1", [data.to_str().unwrap()]).unwrap();
+    drop(conn);
+    assert!(matches!(Store::open(&data, &[]), Err(StoreError::VaultOverlap { .. })));
+}
