@@ -156,7 +156,7 @@ Initial UI surfaces:
 - graph explorer with filters;
 - timeline and motif views;
 - discovery inbox for autonomous candidates;
-- settings for vault roots, models, and privacy.
+- settings, opened by a gear icon: the active model and the choice among discovered Ollama models, the port, the vault folder, and the interface language (English and Persian), plus privacy (PRODUCT_REQUIREMENTS UI-6 to UI-8).
 
 ## 3. Data flow
 
@@ -222,7 +222,7 @@ Milestone 0 uses three library crates plus a composition-root crate, `nie-app` (
 | `nie-storage` | SQLite schema and migrations, content-addressed blob store, atomic scan commits, reload with re-validation (DEC-010) | business interpretation, text parsing, identity decisions, any dependency on `nie-ingest` |
 | `nie-app` | wiring of scan, identity, parsing and storage (composition root); later the local web server | domain logic |
 
-Deferred until their milestone needs them (their concepts remain part of the design, their crates do not exist yet): `nie-index` (Tantivy), `nie-analysis` (extractors and candidate generation), `nie-discovery` (guided/autonomous workflows), `nie-graph` (projections and traversals), `nie-api` (Axum routes). Normalization has no crate of its own yet; where it lives is an open decision (contract §13 item 17).
+The browser step (PRODUCT_REQUIREMENTS) adds `nie-ollama` (finding Ollama and its models, with timeouts, over plain `http`) and `nie-server` (the local Axum server, the embedded bilingual UI and the `nie` binary). Deferred until their milestone needs them (their concepts remain part of the design, their crates do not exist yet): `nie-index` (Tantivy), `nie-analysis` (extractors and candidate generation), `nie-discovery` (guided/autonomous workflows), `nie-graph` (projections and traversals); `nie-api` is subsumed by `nie-server`. Normalization has no crate of its own yet; where it lives is an open decision (contract §13 item 17).
 
 Avoid premature splitting into a crate per noun. Split when compile-time dependencies, ownership, or test isolation justify it.
 

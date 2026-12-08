@@ -195,6 +195,8 @@ nie-app      ->  nie-domain, nie-ingest, nie-storage     (composition root)
 | `nie-storage` | SQLite schema, migrations, repositories, blob store | interpret text, parse Markdown, decide identity |
 | `nie-app` | wiring of scan, identity, parsing and storage; configuration; later the local web server | contain domain logic |
 
+The browser step adds `nie-ollama` (depends on no NIE crate) and `nie-server` (depends on `nie-app` and `nie-ollama`); neither may be depended on by the engine crates. Their edges join the C1 test when they exist (PRODUCT_REQUIREMENTS).
+
 - **C1.** These dependency edges are enforced by a test that inspects `cargo metadata` and fails when a forbidden edge appears.
 - **C2.** `nie-ingest` returns plain values (`ScanResult`, `ParsedDocument`). It never receives a repository handle.
 - **C3.** Domain types have private fields and constructors that validate invariants (S1, S4, B3). An invalid span cannot be built.
@@ -319,6 +321,11 @@ Every row below must map to at least one test that fails when the invariant is b
 | R2 | Vaults are validated on registration and relocation: not twice, only directories, never overlapping the data directory; roots already stored are re-checked on open | `vault_registration_is_checked`, `roots_are_listed_and_can_be_relocated`, `a_vault_inside_the_data_directory_cannot_be_registered_or_relocated_there`, `opening_refuses_a_stored_root_that_now_overlaps_the_data_directory` | — | ✅ |
 | I1 | Spellings differing only in Yeh/Kaf or ZWNJ are different documents; identical files are two documents sharing one blob | `spellings_that_differ_only_in_yeh_and_kaf_are_different_documents`, `identical_files_are_two_documents_sharing_one_blob` | `arabic_yeh_kaf`, `zwnj_names` | ✅ |
 | C1 | The composition root depends on NIE crates and a short whitelist only | `app_depends_only_on_nie_crates_and_whitelisted_libraries` | `cargo metadata` | ✅ |
+| UI-7 | Settings have valid defaults, round-trip through their file, reject invalid values, ignore unknown fields, and never overwrite a corrupt file silently | `defaults_are_valid_and_follow_the_requirements`, `settings_round_trip_through_the_file`, `invalid_values_are_rejected`, `unknown_fields_are_ignored`, `a_corrupt_file_falls_back_to_defaults_with_a_warning_and_is_not_overwritten`, `saving_is_atomic_and_creates_the_data_directory`, `language_can_be_automatic` | — | ⏳ step E1 |
+| UI-4 | Ollama addresses are normalized and classified (loopback or not); candidates are ordered without duplicates | `address_normalization_accepts_common_spellings`, `address_normalization_rejects_bad_input`, `loopback_detection`, `candidates_are_ordered_and_deduplicated` | — | ⏳ step E1 |
+| UI-4 | Ollama discovery lists models with sizes, tells an empty list from a failure, reports refused, timed-out, HTTP-error and malformed answers distinctly, and lists every address tried | `models_are_listed_with_sizes_and_sorted`, `an_empty_model_list_is_not_an_error`, `an_unreachable_address_is_reported_as_such`, `a_slow_server_times_out`, `an_http_error_is_reported_with_its_status`, `a_malformed_response_is_reported`, `discovery_returns_the_first_working_address_and_what_failed_before_it`, `discovery_reports_every_address_tried_when_none_answers` | fake Ollama server | ⏳ step E1 |
+| UI-8 | The English and Persian catalogs have exactly the same keys | `catalogs_have_identical_keys` (name provisional) | — | ⏳ step E3 |
+| UI-7 | The server validates and applies the port, vault folder, model and language; the folder browser lists directory names only | tests named with the server step (provisional) | — | ⏳ step E2 |
 
 ### Required fixtures (Persian and Obsidian edge cases)
 
