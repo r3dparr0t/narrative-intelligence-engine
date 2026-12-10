@@ -11,7 +11,12 @@
 mod app;
 mod clock;
 mod ids;
+mod settings;
 
 pub use app::{App, AppConfig, AppError, IngestReport, ScanSettings};
 pub use clock::{Clock, SystemClock};
 pub use ids::{AppIds, RandomIds};
+pub use settings::{
+    load_or_default, load_settings, save_settings, Language, OllamaSettings, Settings, SettingsError,
+    DEFAULT_PORT, MIN_PORT, SETTINGS_FILE,
+};

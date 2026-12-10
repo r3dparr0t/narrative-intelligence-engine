@@ -1,0 +1,13 @@
+[package]
+name = "nie-ollama"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Finding a local Ollama and listing its models, with timeouts and distinct errors"
+
+# Depends on no other NIE crate. Plain `http` over the standard library only: Ollama is local, so no
+# TLS stack or HTTP framework is pulled in (and the build stays light on Termux).
+# Whitelist enforced by tests/dependency_edges.rs.
+[dependencies]
+serde_json = "1"
+thiserror = "1"

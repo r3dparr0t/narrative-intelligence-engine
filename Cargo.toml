@@ -5,6 +5,7 @@ members = [
     "crates/nie-ingest",
     "crates/nie-storage",
     "crates/nie-app",
+    "crates/nie-ollama",
 ]
 
 [workspace.package]

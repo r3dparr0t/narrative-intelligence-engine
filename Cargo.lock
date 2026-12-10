@@ -240,6 +240,7 @@ version = "0.1.0"
 dependencies = [
  "nie-domain",
  "nie-ingest",
+ "nie-ollama",
  "nie-storage",
  "serde_json",
  "tempfile",
@@ -268,6 +269,14 @@ dependencies = [
  "tempfile",
  "thiserror",
  "uuid",
+]
+
+[[package]]
+name = "nie-ollama"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@
 use std::process::Command;
 
 const ALLOWED_DEPENDENCIES: &[&str] =
-    &["nie-domain", "nie-ingest", "nie-storage", "thiserror", "uuid"];
+    &["nie-domain", "nie-ingest", "nie-storage", "nie-ollama", "serde_json", "thiserror", "uuid"];
 
 #[test]
 fn app_depends_only_on_nie_crates_and_whitelisted_libraries() {
