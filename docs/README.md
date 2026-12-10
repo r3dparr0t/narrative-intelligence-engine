@@ -16,6 +16,7 @@ Canonical design documents live here, in git. The Dropbox folder `Narrative-Inte
 | `decisions/DEC-009.md` | Proposed: Milestone 0 parser grammar choices and known limits |
 | `decisions/DEC-010.md` | Proposed: Milestone 0 storage design |
 | `decisions/DEC-011.md` | Proposed: the composition root `nie-app` |
+| `decisions/DEC-012.md` | Proposed: Ollama discovery and the settings model |
 | `reviews/` | Implementation reviews and their resolutions |
 | `SEARCH_DESIGN.md`, `ROADMAP.md` | Not yet in git. Copy them unchanged from the Dropbox folder |
 

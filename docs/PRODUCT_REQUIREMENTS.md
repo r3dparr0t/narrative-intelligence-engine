@@ -52,7 +52,7 @@
 
 **Technology**
 10. Axum for the local API (already in ARCHITECTURE). The UI is plain HTML, CSS and a little JavaScript **embedded in the binary**: no npm, no bundler, no separate front-end build. This keeps it buildable on Termux and matches the author's preference for minimal UX.
-11. The Ollama client is a small blocking HTTP client over plain `http` (Ollama is local; no TLS stack is pulled in). Talking to Ollama over `https` is not supported in the first release.
+11. The Ollama client is a small blocking HTTP client over plain `http`, written on the standard library (DEC-012): Ollama is local, so no TLS stack and no HTTP framework are pulled in. A library (`ureq`) was tried first and rejected: through its URL handling it required an ICU stack that needs Rust 1.88, above the workspace minimum of 1.85. Talking to Ollama over `https` is not supported in the first release.
 12. The same API serves everything the UI shows, so the UI never contains business logic (ARCHITECTURE §2.9).
 
 ## 4. Open questions
