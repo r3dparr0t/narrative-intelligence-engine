@@ -179,6 +179,7 @@ The accepted identity procedure is defined by [DEC-001](decisions/DEC-001.md) an
 - **P1.** Scanning an unchanged vault twice produces no new revisions, no new blocks, no new observations beyond the scan record itself.
 - **P2.** Scanning the same vault state from a clean database twice produces identical `DocumentId`-independent content: the same revisions by hash, the same blocks by span and type.
 - **P3.** An interrupted scan leaves the database consistent: every persisted revision has a complete block set or a recorded failure. Revision and blocks are written in one transaction.
+- **P4.** A job that is stopped, fails, or is abandoned before its commit leaves the store exactly as it was: no scan run, no document, revision, blob reference, observation or parse. A pause never holds a database transaction open. Once the commit has begun it completes; a stop that arrives then is reported as too late (DEC-013).
 
 ## 10. Crate boundaries
 
@@ -329,6 +330,11 @@ Every row below must map to at least one test that fails when the invariant is b
 | UI-4 | The Ollama client reads a chunked answer and an answer without a length; a server that trickles bytes cannot stretch the deadline; an oversized answer is refused as too large; an address that is not http cannot be listed; discovery finds an Ollama with no models | `a_chunked_answer_is_decoded`, `an_answer_without_content_length_is_read_until_the_connection_closes`, `a_server_that_trickles_bytes_cannot_stretch_the_deadline`, `a_malformed_response_is_reported`, `an_address_that_is_not_http_ollama_cannot_be_listed`, `discovery_finds_an_ollama_with_no_models_installed` | fake Ollama server | ✅ |
 | C1 | nie-ollama depends on no NIE crate and only std-level libraries | `ollama_depends_on_no_nie_crate_and_only_whitelisted_libraries` | `cargo metadata` | ✅ |
 | UI-7 | Settings: the file's wrong fields are named; wrong shapes are parse errors; a newer file version is refused | `invalid_file_content_is_rejected_with_the_field_that_is_wrong` | — | ✅ |
+| P4 | A stopped ingest commits nothing, in every phase (scanning, parsing); the store is unchanged | `a_stopped_ingest_commits_nothing` (name provisional) | large generated vault | ⏳ step E2 |
+| P4 | Pause holds the job between files and resume continues; no transaction is open while paused; stop while paused ends the job | `pause_holds_the_job_between_files_and_resume_continues`, `stop_while_paused_ends_the_job` (names provisional) | — | ⏳ step E2 |
+| UI-12 | Progress is reported per phase; only one job runs at a time; the outcome is Finished, Stopped or Failed | tests named with the job step (provisional) | — | ⏳ step E2 |
+| UI-14 | While a job runs the model, address, folder, language and port cannot be changed, and the refusal says why; after Stop they can | tests named with the job step (provisional) | — | ⏳ step E2 |
+| UI-9 | Setting a path equal to a known vault's folder switches to it; a new path starts a new vault; a missing folder changes nothing | tests named with the job step (provisional) | — | ⏳ step E2 |
 
 ### Required fixtures (Persian and Obsidian edge cases)
 

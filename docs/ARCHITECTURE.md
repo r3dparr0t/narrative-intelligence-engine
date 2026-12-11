@@ -206,7 +206,7 @@ Recommended initial execution model:
 - synchronous scan orchestration;
 - bounded worker pool for parsing/indexing;
 - separate bounded queue for model calls;
-- cancellation tokens for long-running jobs;
+- long work runs as **jobs** in the backend (one at a time) with cooperative cancellation and pause points between files; a stopped job saves nothing (contract P4); the web UI only starts, observes and controls jobs (PRODUCT_REQUIREMENTS UI-11 to UI-14, DEC-013);
 - SQLite write coordination through a single writer or carefully scoped transactions.
 
 Do not introduce a distributed queue or microservices for a single-user local application.
