@@ -242,6 +242,7 @@ dependencies = [
  "nie-ingest",
  "nie-ollama",
  "nie-storage",
+ "rusqlite",
  "serde_json",
  "tempfile",
  "thiserror",

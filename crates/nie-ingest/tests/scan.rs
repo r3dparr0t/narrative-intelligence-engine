@@ -574,3 +574,96 @@ fn coverage_can_be_stated_directly_without_touching_the_filesystem() {
     assert!(coverage.can_conclude_absent(&vp("a/other.md")));
     assert!(coverage.can_conclude_absent(&vp("a/linked/x.md")), "prefix must end at a segment boundary");
 }
+
+// ---- cooperative control (DEC-013) -----------------------------------------------------
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+use nie_ingest::{scan_with, Control, Flow, NoControl, Phase};
+
+/// Counts checkpoints, records progress, and says Stop at a chosen checkpoint.
+struct Probe {
+    checkpoints: AtomicUsize,
+    stop_at: Option<usize>,
+    progress: Mutex<Vec<(Phase, u64, Option<u64>)>>,
+}
+
+impl Probe {
+    fn new(stop_at: Option<usize>) -> Self {
+        Self { checkpoints: AtomicUsize::new(0), stop_at, progress: Mutex::new(Vec::new()) }
+    }
+}
+
+impl Control for Probe {
+    fn checkpoint(&self) -> Flow {
+        let n = self.checkpoints.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.stop_at == Some(n) { Flow::Stop } else { Flow::Continue }
+    }
+    fn progress(&self, phase: Phase, done: u64, total: Option<u64>) {
+        self.progress.lock().unwrap().push((phase, done, total));
+    }
+}
+
+fn vault_with_files(count: usize) -> tempfile::TempDir {
+    let dir = tempdir().unwrap();
+    for i in 0..count {
+        write(dir.path(), &format!("d{}/f{i}.md", i % 3), format!("note {i}").as_bytes());
+    }
+    dir
+}
+
+#[test]
+fn a_scan_without_control_equals_one_that_never_stops() {
+    let dir = vault_with_files(12);
+    let plain = scan(&config(dir.path())).unwrap();
+    let probe = Probe::new(None);
+    let controlled = scan_with(&config(dir.path()), &probe).unwrap();
+    assert_eq!(paths(&plain), paths(&controlled));
+    assert_eq!(plain.issues, controlled.issues);
+    let none = scan_with(&config(dir.path()), &NoControl).unwrap();
+    assert_eq!(paths(&plain), paths(&none));
+}
+
+#[test]
+fn a_stop_at_any_checkpoint_ends_the_scan_without_a_partial_result() {
+    let dir = vault_with_files(10);
+    let counting = Probe::new(None);
+    scan_with(&config(dir.path()), &counting).unwrap();
+    let total = counting.checkpoints.load(Ordering::SeqCst);
+    assert!(total >= 10, "at least one checkpoint per file, saw {total}");
+
+    for stop_at in 1..=total {
+        let probe = Probe::new(Some(stop_at));
+        match scan_with(&config(dir.path()), &probe) {
+            Err(ScanError::Stopped) => {}
+            other => panic!("stop at checkpoint {stop_at} must give Stopped, got {:?}", other.map(|r| r.entries.len())),
+        }
+        assert_eq!(probe.checkpoints.load(Ordering::SeqCst), stop_at, "work ends at the checkpoint that said Stop");
+    }
+}
+
+#[test]
+fn a_stop_inside_a_huge_file_ends_the_scan_too() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "big.md", &vec![b'a'; 3 * 1024 * 1024]);
+    let mut cfg = config(dir.path());
+    cfg.max_file_size = 1024;
+    let counting = Probe::new(None);
+    scan_with(&cfg, &counting).unwrap();
+    let total = counting.checkpoints.load(Ordering::SeqCst);
+    assert!(total > 5, "streaming a large file has its own checkpoints, saw {total}");
+    let probe = Probe::new(Some(total - 1));
+    assert!(matches!(scan_with(&cfg, &probe), Err(ScanError::Stopped)));
+}
+
+#[test]
+fn scanning_reports_how_many_files_it_has_found() {
+    let dir = vault_with_files(7);
+    let probe = Probe::new(None);
+    scan_with(&config(dir.path()), &probe).unwrap();
+    let seen = probe.progress.lock().unwrap().clone();
+    assert!(seen.iter().all(|(phase, _, total)| *phase == Phase::Scanning && total.is_none()));
+    let counts: Vec<u64> = seen.iter().map(|(_, done, _)| *done).collect();
+    assert_eq!(counts, (1..=7).collect::<Vec<u64>>(), "one report per file, counting up");
+}

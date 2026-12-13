@@ -11,11 +11,13 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod control;
 mod identity;
 mod parser;
 mod scan;
 
 pub use config::{IdentityConfig, ScanConfig};
+pub use control::{Control, Flow, NoControl, Phase};
 pub use identity::{
     match_identity, IdGenerator, IdentityError, KnownDocument, KnownRevision, NewDocument,
     NewRevision, PreviousState, ReactivatedRevision, Rename, RevisionObservation, ScanOutcome,
@@ -23,7 +25,7 @@ pub use identity::{
 };
 pub use parser::{parse, ParseError, ParserConfig};
 pub use scan::{
-    scan, FileContent, FileEntry, ScanCoverage, ScanError, ScanIssue, ScanResult, UnobservedReason,
+    scan, scan_with, FileContent, FileEntry, ScanCoverage, ScanError, ScanIssue, ScanResult, UnobservedReason,
     UnobservedScope,
 };
 

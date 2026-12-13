@@ -6,6 +6,7 @@ use std::time::SystemTime;
 use nie_domain::{ContentHash, ContentHasher, RawSource, SourceRootId, VaultPath};
 
 use crate::config::ScanConfig;
+use crate::control::{Control, Flow, NoControl, Phase};
 
 /// Chunk size for hashing the remainder of an oversized file.
 const STREAM_CHUNK: usize = 64 * 1024;
@@ -19,6 +20,13 @@ const STREAM_CHUNK: usize = 64 * 1024;
 /// continues. That is **not** absence: whatever lived there was not observed, so the identity
 /// step must not tombstone it.
 pub fn scan(config: &ScanConfig) -> Result<ScanResult, ScanError> {
+    scan_with(config, &NoControl)
+}
+
+/// [`scan`] that cooperates with a [`Control`]: it checks in between entries and between chunks of
+/// a large file, reports how many files it has found, and ends with [`ScanError::Stopped`] — no
+/// partial result — when asked to stop.
+pub fn scan_with(config: &ScanConfig, control: &dyn Control) -> Result<ScanResult, ScanError> {
     if config.follow_symlinks {
         return Err(ScanError::FollowSymlinksUnsupported);
     }
@@ -43,6 +51,7 @@ pub fn scan(config: &ScanConfig) -> Result<ScanResult, ScanError> {
     }
 
     let mut walker = Walker {
+        control,
         config,
         extensions: config
             .include_extensions
@@ -73,6 +82,7 @@ pub fn scan(config: &ScanConfig) -> Result<ScanResult, ScanError> {
 }
 
 struct Walker<'a> {
+    control: &'a dyn Control,
     config: &'a ScanConfig,
     extensions: Vec<String>,
     entries: Vec<FileEntry>,
@@ -97,6 +107,9 @@ impl Walker<'_> {
         children.sort_by_key(|entry| entry.file_name());
 
         for entry in children {
+            if self.control.checkpoint() == Flow::Stop {
+                return Err(ScanError::Stopped);
+            }
             let file_name = entry.file_name();
             let Some(name) = file_name.to_str() else {
                 self.issues.push(ScanIssue::NonUtf8Name {
@@ -129,7 +142,9 @@ impl Walker<'_> {
                 }
                 self.walk_dir(&entry.path(), &child_rel)?;
             } else if file_type.is_file() && self.extension_included(name) {
-                self.read_file(&entry.path(), &child_rel);
+                self.read_file(&entry.path(), &child_rel)?;
+                self.control
+                    .progress(Phase::Scanning, self.entries.len() as u64, None);
             }
         }
         Ok(())
@@ -188,16 +203,16 @@ impl Walker<'_> {
 
     /// Read one file. Memory is bounded by the cap: at most `cap + 1` bytes are held, and
     /// anything beyond is hashed in chunks and dropped (DEC-005).
-    fn read_file(&mut self, path: &Path, rel: &[String]) {
+    fn read_file(&mut self, path: &Path, rel: &[String]) -> Result<(), ScanError> {
         let Some(vault_path) = self.vault_path(rel) else {
-            return;
+            return Ok(());
         };
         let limit = self.config.max_file_size;
         let mut file = match File::open(path) {
             Ok(file) => file,
             Err(e) => {
                 self.mark_unreadable(vault_path, e.to_string());
-                return;
+                return Ok(());
             }
         };
         let modified_at = file.metadata().ok().and_then(|m| m.modified().ok());
@@ -205,7 +220,7 @@ impl Walker<'_> {
         let mut buffer = Vec::new();
         if let Err(e) = (&mut file).take(limit.saturating_add(1)).read_to_end(&mut buffer) {
             self.mark_unreadable(vault_path, e.to_string());
-            return;
+            return Ok(());
         }
 
         if buffer.len() as u64 <= limit {
@@ -214,7 +229,7 @@ impl Walker<'_> {
                 modified_at,
                 content: FileContent::Read(RawSource::new(buffer)),
             });
-            return;
+            return Ok(());
         }
 
         // Above the cap: hash what we hold, stream the rest, keep no bytes.
@@ -224,6 +239,9 @@ impl Walker<'_> {
         drop(buffer);
         let mut chunk = vec![0u8; STREAM_CHUNK];
         loop {
+            if self.control.checkpoint() == Flow::Stop {
+                return Err(ScanError::Stopped);
+            }
             match file.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -233,7 +251,7 @@ impl Walker<'_> {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => {
                     self.mark_unreadable(vault_path, e.to_string());
-                    return;
+                    return Ok(());
                 }
             }
         }
@@ -250,9 +268,9 @@ impl Walker<'_> {
                 raw_len: total,
             },
         });
+        Ok(())
     }
 }
-
 fn join_lossy(rel: &[String], last: &str) -> String {
     let mut parts: Vec<&str> = rel.iter().map(String::as_str).collect();
     parts.push(last);
@@ -469,6 +487,9 @@ pub enum ScanError {
     /// The configured root is not a directory.
     #[error("scan root is not a directory: {0}")]
     RootNotDirectory(PathBuf),
+    /// The scan was stopped on request. No partial result exists.
+    #[error("the scan was stopped")]
+    Stopped,
     /// `follow_symlinks = true` is not implemented in Milestone 0 (contract §13 item 16).
     #[error("following symlinks is not supported in Milestone 0")]
     FollowSymlinksUnsupported,

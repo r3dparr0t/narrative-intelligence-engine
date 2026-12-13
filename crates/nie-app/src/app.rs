@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use nie_domain::{DecodedSource, ParsedDocument, RevisionStatus, SourceRootId};
 use nie_ingest::{
-    match_identity, parse, scan, FileContent, IdentityConfig, IdentityError, KnownDocument,
+    match_identity, parse, scan_with, Control, Flow, FileContent, NoControl, Phase, IdentityConfig, IdentityError, KnownDocument,
     KnownRevision, ParseError, ParserConfig, PreviousState, ScanConfig, ScanError, ScanIssue,
     ScanOutcome,
 };
@@ -106,6 +106,9 @@ pub enum AppError {
     /// No vault is registered with this id.
     #[error("no vault is registered with id {0}")]
     UnknownVault(SourceRootId),
+    /// The job was stopped on request. Nothing was saved: the store is exactly as it was.
+    #[error("the job was stopped; nothing was changed")]
+    Stopped,
     /// This folder is already registered.
     #[error("this folder is already registered as vault {0}")]
     VaultAlreadyRegistered(SourceRootId),
@@ -310,6 +313,21 @@ impl App {
     /// Scan a vault, match identities, parse what is new, and commit everything in one
     /// transaction (SOURCE_CONTRACT P3).
     pub fn ingest(&mut self, id: SourceRootId) -> Result<IngestReport, AppError> {
+        self.ingest_with(id, &NoControl)
+    }
+
+    /// [`App::ingest`] that cooperates with a [`Control`] (DEC-013): it checks in between files
+    /// while scanning and while parsing, may be paused there, and reports progress per phase.
+    ///
+    /// A stop at any of those points ends the work with [`AppError::Stopped`] and the store is
+    /// exactly as it was (contract P4), because everything is written in one transaction at the
+    /// very end. There is no checkpoint once saving has begun, so a stop that arrives then is too
+    /// late and the save completes.
+    pub fn ingest_with(
+        &mut self,
+        id: SourceRootId,
+        control: &dyn Control,
+    ) -> Result<IngestReport, AppError> {
         let root = self
             .store
             .roots()?
@@ -322,9 +340,14 @@ impl App {
         scan_config.include_extensions = self.config.scan.include_extensions.clone();
         scan_config.max_file_size = self.config.scan.max_file_size;
         scan_config.ignore = self.config.scan.ignore.clone();
-        let scanned = scan(&scan_config)?;
+        let scanned = match scan_with(&scan_config, control) {
+            Ok(scanned) => scanned,
+            Err(ScanError::Stopped) => return Err(AppError::Stopped),
+            Err(other) => return Err(other.into()),
+        };
         let unobserved_scopes = scanned.coverage.unobserved().len();
 
+        control.progress(Phase::Matching, 0, None);
         let previous = self.previous_state(id)?;
         let outcome = match_identity(
             &previous,
@@ -357,10 +380,17 @@ impl App {
             ..IngestReport::default()
         };
 
+        let total_to_parse = (created.len() + new_revisions.len()) as u64;
+        let mut parsed_so_far = 0u64;
         let mut commit = ScanCommit::empty(id, started_at, started_at);
 
         for new in created {
+            if control.checkpoint() == Flow::Stop {
+                return Err(AppError::Stopped);
+            }
             let prepared = prepare(new.content, &self.config.parser)?;
+            parsed_so_far += 1;
+            control.progress(Phase::Parsing, parsed_so_far, Some(total_to_parse));
             prepared.tally(&mut report);
             let (payload, parsed) = prepared.split();
             if let Some(parsed) = parsed {
@@ -380,7 +410,12 @@ impl App {
             });
         }
         for new in new_revisions {
+            if control.checkpoint() == Flow::Stop {
+                return Err(AppError::Stopped);
+            }
             let prepared = prepare(new.content, &self.config.parser)?;
+            parsed_so_far += 1;
+            control.progress(Phase::Parsing, parsed_so_far, Some(total_to_parse));
             prepared.tally(&mut report);
             let (payload, parsed) = prepared.split();
             if let Some(parsed) = parsed {
@@ -428,6 +463,11 @@ impl App {
         commit.issues = report.issues.clone();
         commit.finished_at_ms = self.clock.now_ms();
 
+        // The last checkpoint. After this the save begins and cannot be interrupted.
+        if control.checkpoint() == Flow::Stop {
+            return Err(AppError::Stopped);
+        }
+        control.progress(Phase::Saving, 0, None);
         report.scan_id = self.store.commit_scan(commit)?.scan_id;
         Ok(report)
     }
