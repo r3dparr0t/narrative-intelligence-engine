@@ -1,0 +1,234 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use nie_domain::SourceRootId;
+use nie_storage::StoredRoot;
+
+use crate::app::{App, AppConfig, AppError};
+use crate::jobs::{JobController, JobError, JobStatus};
+use crate::settings::{load_or_default, save_settings, Language, Settings, SettingsError};
+
+/// Why a workspace request was refused.
+#[derive(Debug, thiserror::Error)]
+pub enum WorkspaceError {
+    /// A job is active, so this setting is locked (PRODUCT_REQUIREMENTS UI-10, UI-14).
+    #[error("the {what} cannot be changed while a job is running; stop it first")]
+    Locked {
+        /// The setting that was refused.
+        what: &'static str,
+    },
+    /// The new value is not allowed or could not be saved.
+    #[error("{0}")]
+    Settings(#[from] SettingsError),
+    /// The vault operation failed.
+    #[error("{0}")]
+    App(#[from] AppError),
+    /// The job request was refused.
+    #[error("{0}")]
+    Job(#[from] JobError),
+    /// No vault has been chosen yet.
+    #[error("no vault is chosen yet")]
+    NoActiveVault,
+    /// "Moved" was claimed, but the vault's current folder still exists. Choosing another
+    /// folder is switching vaults, not moving one.
+    #[error("the vault's folder {0} still exists; choose the folder as a different vault instead")]
+    FolderStillExists(PathBuf),
+}
+
+struct State {
+    settings: Settings,
+    warning: Option<String>,
+    app: App,
+}
+
+/// Everything the page works on: the settings, the vaults, and the job. It is what the web server
+/// calls, and the one place that enforces the lock (UI-14): while a job is running, the model,
+/// the Ollama address, the vault folder, the language and the port cannot change.
+///
+/// Locking is checked while holding the same mutex that starts jobs, so a setting can never
+/// change between "no job is running" and "a job started". The server is authoritative; the
+/// page only shows its controls disabled.
+pub struct Workspace {
+    config: AppConfig,
+    state: Mutex<State>,
+    jobs: JobController,
+}
+
+impl Workspace {
+    /// Open the workspace in the data directory of `config`: the store, the settings file, and a
+    /// controller with no job. A bad settings file gives defaults and a warning and is left
+    /// untouched; an active vault the store does not know is dropped with a warning.
+    pub fn open(config: AppConfig) -> Result<Self, WorkspaceError> {
+        let app = App::open(config.clone())?;
+        let (mut settings, mut warning) = load_or_default(&config.data_dir);
+        if let Some(id) = settings.active_vault {
+            if !app.vaults()?.iter().any(|root| root.source_root_id == id) {
+                settings.active_vault = None;
+                let note = "the vault that was last used is not known any more".to_string();
+                warning = Some(match warning {
+                    Some(existing) => format!("{existing}; {note}"),
+                    None => note,
+                });
+            }
+        }
+        Ok(Self {
+            config,
+            state: Mutex::new(State {
+                settings,
+                warning,
+                app,
+            }),
+            jobs: JobController::new(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The current settings.
+    pub fn settings(&self) -> Settings {
+        self.lock().settings.clone()
+    }
+
+    /// A problem found with the settings when the workspace was opened.
+    pub fn warning(&self) -> Option<String> {
+        self.lock().warning.clone()
+    }
+
+    /// The job controller, for status and for the control buttons.
+    pub fn jobs(&self) -> &JobController {
+        &self.jobs
+    }
+
+    /// Every registered vault.
+    pub fn vaults(&self) -> Result<Vec<StoredRoot>, WorkspaceError> {
+        Ok(self.lock().app.vaults()?)
+    }
+
+    /// How many documents (live or tombstoned) are stored for a vault.
+    pub fn document_count(&self, vault: SourceRootId) -> Result<usize, WorkspaceError> {
+        Ok(self
+            .lock()
+            .app
+            .store()
+            .documents(vault)
+            .map_err(AppError::from)?
+            .len())
+    }
+
+    /// Check the lock, apply a change, validate and save. Nothing changes unless all succeed.
+    fn change(
+        &self,
+        what: &'static str,
+        apply: impl FnOnce(&mut App, &mut Settings) -> Result<(), WorkspaceError>,
+    ) -> Result<Settings, WorkspaceError> {
+        let mut state = self.lock();
+        if self.jobs.is_busy() {
+            return Err(WorkspaceError::Locked { what });
+        }
+        let mut next = state.settings.clone();
+        apply(&mut state.app, &mut next)?;
+        let stored = save_settings(&self.config.data_dir, &next)?;
+        state.settings = stored.clone();
+        Ok(stored)
+    }
+
+    /// Choose the interface language; `None` follows the browser.
+    pub fn change_language(&self, language: Option<Language>) -> Result<Settings, WorkspaceError> {
+        self.change("language", |_, next| {
+            next.language = language;
+            Ok(())
+        })
+    }
+
+    /// Choose the port the local server uses (applied when the server restarts its listener).
+    pub fn change_port(&self, port: u16) -> Result<Settings, WorkspaceError> {
+        self.change("port", |_, next| {
+            next.port = port;
+            Ok(())
+        })
+    }
+
+    /// Set the Ollama address, or `None` to find it automatically.
+    pub fn change_ollama_address(&self, address: Option<String>) -> Result<Settings, WorkspaceError> {
+        self.change("Ollama address", |_, next| {
+            next.ollama.address = address;
+            Ok(())
+        })
+    }
+
+    /// Choose the Ollama model, or `None` for none.
+    pub fn change_ollama_model(&self, model: Option<String>) -> Result<Settings, WorkspaceError> {
+        self.change("Ollama model", |_, next| {
+            next.ollama.model = model;
+            Ok(())
+        })
+    }
+
+    /// Work on the vault at `path` from now on. The canonical path identifies a vault: a known
+    /// folder switches to that vault with its history, a new folder starts a new one
+    /// (PRODUCT_REQUIREMENTS UI-9).
+    pub fn switch_vault(&self, path: &Path) -> Result<Settings, WorkspaceError> {
+        self.change("vault folder", |app, next| {
+            let (id, _) = app.open_vault(path)?;
+            next.active_vault = Some(id);
+            Ok(())
+        })
+    }
+
+    /// The active vault's folder moved on disk: the same vault, history kept. Only allowed when
+    /// its current folder has disappeared; otherwise it is a different vault, and
+    /// [`Workspace::switch_vault`] is the right call.
+    pub fn vault_moved(&self, new_path: &Path) -> Result<(), WorkspaceError> {
+        let mut state = self.lock();
+        if self.jobs.is_busy() {
+            return Err(WorkspaceError::Locked {
+                what: "vault folder",
+            });
+        }
+        let id = state.settings.active_vault.ok_or(WorkspaceError::NoActiveVault)?;
+        let current = state
+            .app
+            .vaults()?
+            .into_iter()
+            .find(|root| root.source_root_id == id)
+            .map(|root| PathBuf::from(root.display_path));
+        if let Some(current) = current {
+            if current.exists() {
+                return Err(WorkspaceError::FolderStillExists(current));
+            }
+        }
+        state.app.relocate_vault(id, new_path)?;
+        Ok(())
+    }
+
+    /// Start the analysis job on the active vault. Returns the job's number.
+    pub fn start_job(&self) -> Result<u64, WorkspaceError> {
+        let state = self.lock();
+        let vault = state.settings.active_vault.ok_or(WorkspaceError::NoActiveVault)?;
+        let config = self.config.clone();
+        self.jobs.start(vault, move || App::open(config))?;
+        Ok(self.jobs.status().job_number)
+    }
+
+    /// Pause the running job at its next checkpoint.
+    pub fn pause(&self) -> Result<(), WorkspaceError> {
+        Ok(self.jobs.pause()?)
+    }
+
+    /// Let a paused job go on.
+    pub fn resume(&self) -> Result<(), WorkspaceError> {
+        Ok(self.jobs.resume()?)
+    }
+
+    /// Stop the running job; nothing is saved (unless saving had already begun).
+    pub fn stop(&self) -> Result<(), WorkspaceError> {
+        Ok(self.jobs.stop()?)
+    }
+
+    /// The job's state, progress and last outcome.
+    pub fn status(&self) -> JobStatus {
+        self.jobs.status()
+    }
+}

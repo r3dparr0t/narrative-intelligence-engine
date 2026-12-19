@@ -13,6 +13,7 @@ mod clock;
 mod ids;
 mod jobs;
 mod settings;
+mod workspace;
 
 pub use app::{App, AppConfig, AppError, IngestReport, ScanSettings};
 pub use clock::{Clock, SystemClock};
@@ -22,3 +23,4 @@ pub use settings::{
     load_or_default, load_settings, save_settings, Language, OllamaSettings, Settings, SettingsError,
     DEFAULT_PORT, MIN_PORT, SETTINGS_FILE,
 };
+pub use workspace::{Workspace, WorkspaceError};

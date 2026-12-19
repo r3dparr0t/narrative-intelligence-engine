@@ -3,7 +3,7 @@ use nie_ingest::IdGenerator;
 use uuid::Uuid;
 
 /// Everything that needs fresh ids: documents, revisions, and source roots.
-pub trait AppIds: IdGenerator {
+pub trait AppIds: IdGenerator + Send {
     /// A new `SourceRootId`.
     fn source_root_id(&mut self) -> SourceRootId;
 

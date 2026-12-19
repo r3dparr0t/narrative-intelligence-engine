@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A source of time in Unix milliseconds. Injected so tests are deterministic and storage
 /// itself never reads a clock.
-pub trait Clock {
+pub trait Clock: Send + Sync {
     /// The current time in Unix milliseconds.
     fn now_ms(&self) -> i64;
 }

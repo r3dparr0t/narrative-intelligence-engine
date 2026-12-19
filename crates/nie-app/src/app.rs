@@ -239,7 +239,7 @@ impl App {
     }
 
     /// A folder as text, canonical, and known to be a directory.
-    fn vault_folder(path: &Path) -> Result<String, AppError> {
+    pub(crate) fn vault_folder(path: &Path) -> Result<String, AppError> {
         let canonical = fs::canonicalize(path).map_err(|source| {
             if source.kind() == std::io::ErrorKind::NotFound {
                 AppError::NotADirectory(path.to_path_buf())
@@ -269,6 +269,19 @@ impl App {
         let id = self.ids.source_root_id();
         self.store.register_root(id, &folder, self.clock.now_ms())?;
         Ok(id)
+    }
+
+    /// The vault at this path, registering it if it is new. The canonical path identifies a
+    /// vault, so any spelling of a known folder (a `..` detour, a symlink) finds the same one
+    /// and its history. The flag says whether a new vault was created.
+    pub fn open_vault(&mut self, path: &Path) -> Result<(SourceRootId, bool), AppError> {
+        let folder = Self::vault_folder(path)?;
+        if let Some(existing) = self.store.roots()?.into_iter().find(|r| r.display_path == folder) {
+            return Ok((existing.source_root_id, false));
+        }
+        let id = self.ids.source_root_id();
+        self.store.register_root(id, &folder, self.clock.now_ms())?;
+        Ok((id, true))
     }
 
     /// The folder of a registered vault moved on disk. Identities are root-relative, so
