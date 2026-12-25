@@ -1,0 +1,375 @@
+use std::net::TcpListener;
+
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::middleware;
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use std::collections::HashMap;
+
+use nie_app::{
+    IngestReport, JobOutcome, JobState, JobStatus, Language, Phase, Settings, WorkspaceError, MIN_PORT,
+};
+use nie_ollama::{candidate_addresses, discover, is_loopback, Discovery, OllamaError, OllamaModel};
+use serde_json::{json, Map, Value};
+
+use crate::error::ApiError;
+use crate::folders::list_folders;
+use crate::guard::guard;
+use crate::state::AppState;
+
+const INDEX: &str = include_str!("index.html");
+
+fn phase_name(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Scanning => "scanning",
+        Phase::Matching => "matching",
+        Phase::Parsing => "parsing",
+        Phase::Saving => "saving",
+    }
+}
+
+/// The whole API and the page, behind the guard.
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/api/state", get(get_state))
+        .route("/api/settings/language", put(put_language))
+        .route("/api/settings/port", put(put_port))
+        .route("/api/settings/ollama-address", put(put_ollama_address))
+        .route("/api/settings/ollama-model", put(put_ollama_model))
+        .route("/api/vault", put(put_vault))
+        .route("/api/vault/moved", post(post_vault_moved))
+        .route("/api/ollama", get(get_ollama))
+        .route("/api/folders", get(get_folders))
+        .route("/api/job/start", post(job_start))
+        .route("/api/job/pause", post(job_pause))
+        .route("/api/job/resume", post(job_resume))
+        .route("/api/job/stop", post(job_stop))
+        .fallback(not_found)
+        .method_not_allowed_fallback(method_not_allowed)
+        .layer(middleware::from_fn_with_state(state.clone(), guard))
+        .with_state(state)
+}
+
+async fn index() -> Html<&'static str> {
+    Html(INDEX)
+}
+
+async fn not_found() -> Response {
+    ApiError::new(StatusCode::NOT_FOUND, "not_found", "there is nothing at this address").into_response()
+}
+
+async fn method_not_allowed() -> Response {
+    ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "this address does not take that method")
+        .into_response()
+}
+
+// ---- JSON views ------------------------------------------------------------------------
+
+fn settings_json(settings: &Settings) -> Value {
+    json!({
+        "language": settings.language.map(Language::code),
+        "port": settings.port,
+        "ollama": { "address": settings.ollama.address, "model": settings.ollama.model },
+        "active_vault": settings.active_vault.map(|id| id.as_uuid().to_string()),
+    })
+}
+
+fn report_json(report: &IngestReport) -> Value {
+    json!({
+        "scan_id": report.scan_id,
+        "files_seen": report.files_seen,
+        "created": report.created,
+        "new_revisions": report.new_revisions,
+        "reactivated_revisions": report.reactivated_revisions,
+        "renames": report.renames,
+        "tombstones": report.tombstones,
+        "hypotheses": report.hypotheses,
+        "unparsed_revisions": report.unparsed_revisions,
+        "oversized_revisions": report.oversized_revisions,
+        "unobserved_scopes": report.unobserved_scopes,
+        "issues": report.issues,
+    })
+}
+
+fn job_json(status: &JobStatus) -> Value {
+    let state = match status.state {
+        JobState::Idle => "idle",
+        JobState::Running => "running",
+        JobState::Pausing => "pausing",
+        JobState::Paused => "paused",
+        JobState::Stopping => "stopping",
+    };
+    let last_outcome = match &status.last_outcome {
+        None => Value::Null,
+        Some(JobOutcome::Finished { report, stop_arrived_too_late }) => json!({
+            "kind": "finished",
+            "report": report_json(report),
+            "stop_arrived_too_late": stop_arrived_too_late,
+        }),
+        Some(JobOutcome::Stopped) => json!({ "kind": "stopped" }),
+        Some(JobOutcome::Failed(message)) => json!({ "kind": "failed", "message": message }),
+    };
+    json!({
+        "state": state,
+        "vault": status.vault.map(|id| id.as_uuid().to_string()),
+        "phase": status.phase.map(phase_name),
+        "done": status.done,
+        "total": status.total,
+        "stop_arrived_too_late": status.stop_arrived_too_late,
+        "job_number": status.job_number,
+        "last_outcome": last_outcome,
+    })
+}
+
+fn state_json(app: &AppState) -> Result<Value, ApiError> {
+    let workspace = app.workspace();
+    let settings = workspace.settings();
+    let vaults = workspace.vaults()?;
+    let active = settings
+        .active_vault
+        .and_then(|id| vaults.iter().find(|v| v.source_root_id == id));
+    let status = workspace.status();
+    Ok(json!({
+        "settings": settings_json(&settings),
+        "vault": active.map(|v| json!({ "id": v.source_root_id.as_uuid().to_string(), "path": v.display_path })),
+        "vaults": vaults.iter()
+            .map(|v| json!({ "id": v.source_root_id.as_uuid().to_string(), "path": v.display_path }))
+            .collect::<Vec<_>>(),
+        "warning": workspace.warning(),
+        "runtime": { "port": app.runtime_port(), "port_differs": app.runtime_port() != settings.port },
+        "locked": workspace.jobs().is_busy(),
+        "job": job_json(&status),
+    }))
+}
+
+fn changed(app: &AppState, settings: Settings) -> Json<Value> {
+    let _ = app;
+    Json(json!({ "settings": settings_json(&settings) }))
+}
+
+// ---- request bodies --------------------------------------------------------------------
+
+/// The JSON object of a request body, or the error to answer with.
+fn object(body: Result<Json<Value>, JsonRejection>) -> Result<Map<String, Value>, ApiError> {
+    match body {
+        Ok(Json(Value::Object(map))) => Ok(map),
+        Ok(Json(_)) => Err(ApiError::bad_request("the body must be a JSON object")),
+        Err(JsonRejection::MissingJsonContentType(_)) => Err(ApiError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+            "the body must be JSON (Content-Type: application/json)",
+        )),
+        Err(other) => Err(ApiError::bad_request(format!("the body is not valid JSON: {other}"))),
+    }
+}
+
+/// A field that must be present and be text or null.
+fn text_or_null(map: &Map<String, Value>, key: &str) -> Result<Option<String>, ApiError> {
+    match map.get(key) {
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(Value::Null) => Ok(None),
+        Some(_) => Err(ApiError::bad_request(format!("`{key}` must be text or null"))),
+        None => Err(ApiError::bad_request(format!("`{key}` is missing"))),
+    }
+}
+
+// ---- handlers: state and settings ------------------------------------------------------
+
+async fn get_state(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state_json(&app)?))
+}
+
+async fn put_language(State(app): State<AppState>, body: Result<Json<Value>, JsonRejection>) -> Result<Json<Value>, ApiError> {
+    let map = object(body)?;
+    let language = match text_or_null(&map, "language")? {
+        None => None,
+        Some(code) => Some(Language::from_code(&code).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{code}` is not `en` or `fa`"),
+            field: Some("language"),
+        })?),
+    };
+    Ok(changed(&app, app.workspace().change_language(language)?))
+}
+
+async fn put_port(State(app): State<AppState>, body: Result<Json<Value>, JsonRejection>) -> Result<Json<Value>, ApiError> {
+    let map = object(body)?;
+    let port = match map.get("port") {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .ok_or_else(|| ApiError::bad_request("`port` must be a whole number"))?,
+        Some(_) => return Err(ApiError::bad_request("`port` must be a number")),
+        None => return Err(ApiError::bad_request("`port` is missing")),
+    };
+    let workspace = app.workspace();
+    // The lock comes first, so a locked server says so rather than complaining about the port.
+    if workspace.jobs().is_busy() {
+        return Err(WorkspaceError::Locked { what: "port" }.into());
+    }
+    let port = u16::try_from(port).ok().filter(|p| *p >= MIN_PORT).ok_or_else(|| ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid",
+        message: format!("{port} is not a usable port; choose one from {MIN_PORT} to 65535"),
+        field: Some("port"),
+    })?;
+    let restart = port != app.runtime_port();
+    if restart {
+        if let Err(error) = TcpListener::bind(("127.0.0.1", port)) {
+            return Err(if error.kind() == std::io::ErrorKind::AddrInUse {
+                ApiError::new(StatusCode::CONFLICT, "port_in_use", format!("port {port} is already in use"))
+            } else {
+                ApiError::new(StatusCode::BAD_REQUEST, "port_unavailable", format!("port {port} cannot be used: {error}"))
+            });
+        }
+    }
+    let settings = workspace.change_port(port)?;
+    if restart {
+        app.port_changed().notify_one();
+    }
+    Ok(Json(json!({ "settings": settings_json(&settings), "restart": restart, "new_port": port })))
+}
+
+async fn put_ollama_address(State(app): State<AppState>, body: Result<Json<Value>, JsonRejection>) -> Result<Json<Value>, ApiError> {
+    let map = object(body)?;
+    let address = text_or_null(&map, "address")?;
+    Ok(changed(&app, app.workspace().change_ollama_address(address)?))
+}
+
+async fn put_ollama_model(State(app): State<AppState>, body: Result<Json<Value>, JsonRejection>) -> Result<Json<Value>, ApiError> {
+    let map = object(body)?;
+    let model = text_or_null(&map, "model")?;
+    Ok(changed(&app, app.workspace().change_ollama_model(model)?))
+}
+
+// ---- handlers: vault -------------------------------------------------------------------
+
+fn path_field(map: &Map<String, Value>) -> Result<std::path::PathBuf, ApiError> {
+    match map.get("path") {
+        Some(Value::String(path)) if !path.trim().is_empty() => Ok(std::path::PathBuf::from(path)),
+        Some(Value::String(_)) => Err(ApiError::bad_request("`path` is empty")),
+        Some(_) => Err(ApiError::bad_request("`path` must be text")),
+        None => Err(ApiError::bad_request("`path` is missing")),
+    }
+}
+
+async fn put_vault(State(app): State<AppState>, body: Result<Json<Value>, JsonRejection>) -> Result<Json<Value>, ApiError> {
+    let map = object(body)?;
+    let path = path_field(&map)?;
+    Ok(changed(&app, app.workspace().switch_vault(&path)?))
+}
+
+async fn post_vault_moved(State(app): State<AppState>, body: Result<Json<Value>, JsonRejection>) -> Result<Json<Value>, ApiError> {
+    let map = object(body)?;
+    let path = path_field(&map)?;
+    app.workspace().vault_moved(&path)?;
+    Ok(Json(json!({ "settings": settings_json(&app.workspace().settings()) })))
+}
+
+// ---- handlers: Ollama and folders ------------------------------------------------------
+
+fn ollama_error_json(error: &OllamaError) -> Value {
+    let (kind, detail) = match error {
+        OllamaError::Refused => ("refused", String::new()),
+        OllamaError::TimedOut => ("timed_out", String::new()),
+        OllamaError::Http { status } => ("http", status.to_string()),
+        OllamaError::Malformed(reason) => ("malformed", reason.clone()),
+        OllamaError::Network(reason) => ("network", reason.clone()),
+    };
+    json!({ "kind": kind, "detail": detail })
+}
+
+fn model_json(model: &OllamaModel) -> Value {
+    json!({
+        "name": model.name,
+        "size_bytes": model.size_bytes,
+        "parameter_size": model.parameter_size,
+        "quantization": model.quantization,
+        "family": model.family,
+        "modified_at": model.modified_at,
+    })
+}
+
+async fn get_ollama(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let settings = app.workspace().settings();
+    let probe = app.ollama();
+    let mut candidates = candidate_addresses(settings.ollama.address.as_deref(), probe.env_host.as_deref());
+    for extra in &probe.fallback_addresses {
+        if let Ok(address) = nie_ollama::normalize_address(extra) {
+            if !candidates.contains(&address) {
+                candidates.push(address);
+            }
+        }
+    }
+    let timeouts = probe.timeouts;
+    let discovery = tokio::task::spawn_blocking(move || discover(&candidates, &timeouts))
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "the search for Ollama failed"))?;
+    let attempts = |list: &[nie_ollama::Attempt]| -> Vec<Value> {
+        list.iter()
+            .map(|a| json!({ "address": a.address, "error": ollama_error_json(&a.error) }))
+            .collect()
+    };
+    Ok(Json(match discovery {
+        Discovery::Found { address, models, failed_before } => {
+            let loopback = is_loopback(&address);
+            let active = settings.ollama.model.clone();
+            let installed = active.as_ref().map(|name| models.iter().any(|m| &m.name == name));
+            json!({
+                "found": true,
+                "address": address,
+                "loopback": loopback,
+                "privacy_warning": !loopback,
+                "models": models.iter().map(model_json).collect::<Vec<_>>(),
+                "active_model": active,
+                "active_model_installed": installed,
+                "attempts": attempts(&failed_before),
+            })
+        }
+        Discovery::NotFound { attempts: tried } => json!({
+            "found": false,
+            "models": [],
+            "active_model": settings.ollama.model,
+            "active_model_installed": Value::Null,
+            "attempts": attempts(&tried),
+        }),
+    }))
+}
+
+async fn get_folders(Query(query): Query<HashMap<String, String>>) -> Result<Json<Value>, ApiError> {
+    let path = query.get("path").cloned();
+    let listing = tokio::task::spawn_blocking(move || list_folders(path.as_deref()))
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "listing the folder failed"))??;
+    Ok(Json(listing))
+}
+
+// ---- handlers: the job -----------------------------------------------------------------
+
+fn job_response(app: &AppState) -> Json<Value> {
+    Json(json!({ "job": job_json(&app.workspace().status()) }))
+}
+
+async fn job_start(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    app.workspace().start_job()?;
+    Ok(job_response(&app))
+}
+
+async fn job_pause(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    app.workspace().pause()?;
+    Ok(job_response(&app))
+}
+
+async fn job_resume(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    app.workspace().resume()?;
+    Ok(job_response(&app))
+}
+
+async fn job_stop(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    app.workspace().stop()?;
+    Ok(job_response(&app))
+}

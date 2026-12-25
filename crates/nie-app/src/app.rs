@@ -129,6 +129,13 @@ pub enum AppError {
     },
 }
 
+impl AppError {
+    /// The refusal was because the folder overlaps NIE's own data directory (contract R2).
+    pub fn is_vault_overlap(&self) -> bool {
+        matches!(self, AppError::Store(StoreError::VaultOverlap { .. }))
+    }
+}
+
 /// The application: a store plus the operations that connect scanning, identity, parsing
 /// and storage.
 pub struct App {

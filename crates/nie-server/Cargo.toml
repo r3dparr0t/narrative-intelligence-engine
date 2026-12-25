@@ -1,0 +1,24 @@
+[package]
+name = "nie-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "NIE's local web server: the JSON API the browser page uses, and the nie program"
+
+# The server depends on the application and on a small web stack (axum, tokio: the same stack the
+# author's Aegis already builds on Termux). Whitelist enforced by tests/dependency_edges.rs.
+[[bin]]
+name = "nie"
+path = "src/main.rs"
+
+[dependencies]
+nie-app = { path = "../nie-app" }
+nie-ollama = { path = "../nie-ollama" }
+axum = { version = "0.7", default-features = false, features = ["http1", "json", "query", "tokio"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }

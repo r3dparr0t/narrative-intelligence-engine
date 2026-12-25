@@ -24,3 +24,6 @@ pub use settings::{
     DEFAULT_PORT, MIN_PORT, SETTINGS_FILE,
 };
 pub use workspace::{Workspace, WorkspaceError};
+
+// Re-exported so the web layer can name the job's phases without depending on the ingest crate.
+pub use nie_ingest::Phase;

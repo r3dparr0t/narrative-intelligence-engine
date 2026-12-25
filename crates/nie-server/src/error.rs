@@ -1,0 +1,77 @@
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use nie_app::{AppError, JobError, SettingsError, WorkspaceError};
+use serde_json::{json, Value};
+
+/// An error the page can show: a status, a stable code, a message, and sometimes the field.
+#[derive(Debug)]
+pub struct ApiError {
+    pub status: StatusCode,
+    pub code: &'static str,
+    pub message: String,
+    pub field: Option<&'static str>,
+}
+
+impl ApiError {
+    pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+            field: None,
+        }
+    }
+
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "bad_request", message)
+    }
+
+    pub fn body(&self) -> Value {
+        let mut error = json!({ "code": self.code, "message": self.message });
+        if let Some(field) = self.field {
+            error["field"] = json!(field);
+        }
+        json!({ "error": error })
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, Json(self.body())).into_response()
+    }
+}
+
+impl From<WorkspaceError> for ApiError {
+    fn from(error: WorkspaceError) -> Self {
+        let message = error.to_string();
+        match error {
+            WorkspaceError::Locked { .. } => Self::new(StatusCode::CONFLICT, "locked", message),
+            WorkspaceError::Settings(SettingsError::Invalid { field, .. }) => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message,
+                field: Some(field),
+            },
+            WorkspaceError::Settings(_) => {
+                Self::new(StatusCode::INTERNAL_SERVER_ERROR, "settings_unusable", message)
+            }
+            WorkspaceError::App(AppError::NotADirectory(_) | AppError::NonUtf8Path(_)) => {
+                Self::new(StatusCode::BAD_REQUEST, "not_a_directory", message)
+            }
+            WorkspaceError::App(ref app) if app.is_vault_overlap() => {
+                Self::new(StatusCode::BAD_REQUEST, "vault_overlaps_data", message)
+            }
+            WorkspaceError::App(_) => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message),
+            WorkspaceError::Job(JobError::AlreadyRunning) => {
+                Self::new(StatusCode::CONFLICT, "already_running", message)
+            }
+            WorkspaceError::Job(JobError::NotRunning) => Self::new(StatusCode::CONFLICT, "not_running", message),
+            WorkspaceError::Job(JobError::NotPaused) => Self::new(StatusCode::CONFLICT, "not_paused", message),
+            WorkspaceError::NoActiveVault => Self::new(StatusCode::CONFLICT, "no_vault", message),
+            WorkspaceError::FolderStillExists(_) => {
+                Self::new(StatusCode::CONFLICT, "folder_still_exists", message)
+            }
+        }
+    }
+}

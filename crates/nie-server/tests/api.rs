@@ -1,0 +1,631 @@
+//! The JSON API (PRODUCT_REQUIREMENTS UI-3, UI-4, UI-7, UI-9 to UI-14) and its guards against other
+//! web pages reaching the local server. Requests go straight to the router, no network involved.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use nie_app::{AppConfig, JobOutcome, Workspace};
+use nie_ollama::Timeouts;
+use nie_server::{router, AppState, OllamaProbe};
+use serde_json::{json, Value};
+use tempfile::{tempdir, TempDir};
+use tower::ServiceExt;
+
+const PORT: u16 = 7878;
+
+struct Fx {
+    _dir: TempDir,
+    base: PathBuf,
+    ws: std::sync::Arc<Workspace>,
+    state: AppState,
+    app: Router,
+}
+
+impl Fx {
+    fn new() -> Self {
+        Self::with_probe(OllamaProbe {
+            timeouts: Timeouts { connect: Duration::from_millis(300), read: Duration::from_millis(300) },
+            env_host: None,
+            fallback_addresses: vec![],
+        })
+    }
+
+    fn with_probe(probe: OllamaProbe) -> Self {
+        let dir = tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let ws = std::sync::Arc::new(Workspace::open(AppConfig::new(base.join("data"))).unwrap());
+        let state = AppState::new(ws.clone(), PORT).with_ollama(probe);
+        let app = router(state.clone());
+        Self { _dir: dir, base, ws, state, app }
+    }
+
+    fn vault(&self, name: &str, files: usize) -> PathBuf {
+        let path = self.base.join(name);
+        fs::create_dir_all(&path).unwrap();
+        for i in 0..files {
+            fs::write(path.join(format!("f{i}.md")), format!("# {name} {i}\n")).unwrap();
+        }
+        path
+    }
+
+    async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        self.call_with(method, uri, Some("127.0.0.1:7878"), None, body).await
+    }
+
+    async fn call_with(&self, method: &str, uri: &str, host: Option<&str>, origin: Option<&str>, body: Option<Value>) -> (StatusCode, Value) {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if let Some(host) = host {
+            builder = builder.header("host", host);
+        }
+        if let Some(origin) = origin {
+            builder = builder.header("origin", origin);
+        }
+        let request = match body {
+            Some(value) => builder.header("content-type", "application/json").body(Body::from(value.to_string())).unwrap(),
+            None => builder.body(Body::empty()).unwrap(),
+        };
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, json)
+    }
+}
+
+fn error_code(body: &Value) -> &str {
+    body["error"]["code"].as_str().unwrap_or("")
+}
+
+// ---- state ----------------------------------------------------------------------------
+
+#[tokio::test]
+async fn state_describes_defaults_before_anything_is_chosen() {
+    let fx = Fx::new();
+    let (status, body) = fx.call("GET", "/api/state", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["settings"]["language"], Value::Null);
+    assert_eq!(body["settings"]["port"], 7878);
+    assert_eq!(body["settings"]["ollama"]["model"], Value::Null);
+    assert_eq!(body["vault"], Value::Null);
+    assert_eq!(body["vaults"], json!([]));
+    assert_eq!(body["job"]["state"], "idle");
+    assert_eq!(body["locked"], false);
+    assert_eq!(body["runtime"]["port"], 7878);
+    assert_eq!(body["warning"], Value::Null);
+}
+
+// ---- guards ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn only_the_local_host_names_with_the_right_port_are_answered() {
+    let fx = Fx::new();
+    for host in ["127.0.0.1:7878", "localhost:7878", "LOCALHOST:7878", "[::1]:7878"] {
+        let (status, _) = fx.call_with("GET", "/api/state", Some(host), None, None).await;
+        assert_eq!(status, StatusCode::OK, "{host}");
+    }
+    // A DNS-rebinding page reaches the server under its own name: refused.
+    for host in ["evil.example:7878", "127.0.0.1:9999", "localhost", "127.0.0.1", "0.0.0.0:7878", "10.0.0.5:7878", ""] {
+        let (status, body) = fx.call_with("GET", "/api/state", Some(host), None, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{host}");
+        assert_eq!(error_code(&body), "bad_host");
+    }
+    let (status, body) = fx.call_with("GET", "/api/state", None, None, None).await;
+    assert_eq!((status, error_code(&body)), (StatusCode::FORBIDDEN, "bad_host"));
+}
+
+#[tokio::test]
+async fn another_origin_cannot_change_anything() {
+    let fx = Fx::new();
+    let body = json!({"language": "fa"});
+    for origin in ["https://evil.example", "http://evil.example:7878", "http://127.0.0.1:9999", "null"] {
+        let (status, response) = fx.call_with("PUT", "/api/settings/language", Some("127.0.0.1:7878"), Some(origin), Some(body.clone())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{origin}");
+        assert_eq!(error_code(&response), "bad_origin");
+    }
+    assert_eq!(fx.ws.settings().language, None, "nothing changed");
+    // The page's own origin, and a tool that sends no Origin at all, are fine.
+    for origin in [Some("http://127.0.0.1:7878"), Some("http://localhost:7878"), None] {
+        let (status, _) = fx.call_with("PUT", "/api/settings/language", Some("127.0.0.1:7878"), origin, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{origin:?}");
+    }
+    // Starting a job needs no body but is held to the same rule.
+    let (status, response) = fx.call_with("POST", "/api/job/stop", Some("127.0.0.1:7878"), Some("https://evil.example"), None).await;
+    assert_eq!((status, error_code(&response)), (StatusCode::FORBIDDEN, "bad_origin"));
+}
+
+#[tokio::test]
+async fn a_body_must_be_json() {
+    let fx = Fx::new();
+    let request = Request::builder()
+        .method("PUT")
+        .uri("/api/settings/language")
+        .header("host", "127.0.0.1:7878")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("language=fa"))
+        .unwrap();
+    let response = fx.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(fx.ws.settings().language, None);
+
+    let request = Request::builder()
+        .method("PUT")
+        .uri("/api/settings/language")
+        .header("host", "127.0.0.1:7878")
+        .header("content-type", "application/json")
+        .body(Body::from("{ not json"))
+        .unwrap();
+    let response = fx.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(error_code(&body), "bad_request");
+}
+
+#[tokio::test]
+async fn unknown_routes_and_methods_answer_in_json() {
+    let fx = Fx::new();
+    let (status, body) = fx.call("GET", "/api/nope", None).await;
+    assert_eq!((status, error_code(&body)), (StatusCode::NOT_FOUND, "not_found"));
+    let (status, body) = fx.call("DELETE", "/api/state", None).await;
+    assert_eq!((status, error_code(&body)), (StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"));
+}
+
+// ---- settings -------------------------------------------------------------------------
+
+#[tokio::test]
+async fn settings_can_be_changed_and_read_back() {
+    let fx = Fx::new();
+    let (status, body) = fx.call("PUT", "/api/settings/language", Some(json!({"language": "fa"}))).await;
+    assert_eq!((status, &body["settings"]["language"]), (StatusCode::OK, &json!("fa")));
+    let (_, body) = fx.call("PUT", "/api/settings/language", Some(json!({"language": "en"}))).await;
+    assert_eq!(body["settings"]["language"], "en");
+    let (_, body) = fx.call("PUT", "/api/settings/language", Some(json!({"language": null}))).await;
+    assert_eq!(body["settings"]["language"], Value::Null);
+
+    let (status, body) = fx.call("PUT", "/api/settings/ollama-model", Some(json!({"model": "llama3.2:3b"}))).await;
+    assert_eq!((status, &body["settings"]["ollama"]["model"]), (StatusCode::OK, &json!("llama3.2:3b")));
+    let (_, body) = fx.call("PUT", "/api/settings/ollama-address", Some(json!({"address": "localhost"}))).await;
+    assert_eq!(body["settings"]["ollama"]["address"], "http://localhost:11434");
+
+    let (_, state) = fx.call("GET", "/api/state", None).await;
+    assert_eq!(state["settings"]["ollama"]["model"], "llama3.2:3b");
+    assert_eq!(fx.ws.settings().ollama.model.as_deref(), Some("llama3.2:3b"));
+}
+
+#[tokio::test]
+async fn invalid_values_are_a_400_with_the_field_and_change_nothing() {
+    let fx = Fx::new();
+    let cases = [
+        ("/api/settings/language", json!({"language": "de"}), "language"),
+        ("/api/settings/port", json!({"port": 80}), "port"),
+        ("/api/settings/port", json!({"port": 70000}), "port"),
+        ("/api/settings/ollama-model", json!({"model": "  "}), "ollama.model"),
+        ("/api/settings/ollama-address", json!({"address": "https://x"}), "ollama.address"),
+    ];
+    for (uri, body, field) in cases {
+        let (status, response) = fx.call("PUT", uri, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {body}");
+        assert_eq!(error_code(&response), "invalid");
+        assert_eq!(response["error"]["field"], field);
+    }
+    for (uri, body) in [
+        ("/api/settings/language", json!({})),
+        ("/api/settings/language", json!({"language": 5})),
+        ("/api/settings/port", json!({"port": "7878"})),
+        ("/api/settings/port", json!({})),
+        ("/api/settings/ollama-model", json!({"model": 3})),
+    ] {
+        let (status, response) = fx.call("PUT", uri, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {body}");
+        assert_eq!(error_code(&response), "bad_request");
+    }
+    assert_eq!(fx.ws.settings(), nie_app::Settings::default());
+}
+
+#[tokio::test]
+async fn a_port_that_is_taken_is_refused_and_a_free_one_asks_for_a_restart() {
+    let fx = Fx::new();
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let busy = taken.local_addr().unwrap().port();
+    let (status, body) = fx.call("PUT", "/api/settings/port", Some(json!({"port": busy}))).await;
+    assert_eq!((status, error_code(&body)), (StatusCode::CONFLICT, "port_in_use"));
+    assert_eq!(fx.ws.settings().port, 7878, "nothing changed");
+
+    let free = {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port()
+    };
+    if free >= 1024 {
+        let (status, body) = fx.call("PUT", "/api/settings/port", Some(json!({"port": free}))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!((body["restart"].as_bool(), body["new_port"].as_u64()), (Some(true), Some(u64::from(free))));
+        assert_eq!(fx.ws.settings().port, free);
+    }
+    // The port the server is already on is not "taken": it is unchanged.
+    let fx2 = Fx::new();
+    let (status, body) = fx2.call("PUT", "/api/settings/port", Some(json!({"port": 7878}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["restart"], false);
+}
+
+// ---- vault ----------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_vault_is_set_by_path_and_reported_with_its_folder() {
+    let fx = Fx::new();
+    let a = fx.vault("vault-a", 2);
+    let (status, body) = fx.call("PUT", "/api/vault", Some(json!({"path": a.to_str().unwrap()}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, state) = fx.call("GET", "/api/state", None).await;
+    assert_eq!(state["vault"]["path"], a.to_str().unwrap());
+    assert_eq!(state["vault"]["id"], body["settings"]["active_vault"]);
+    assert_eq!(state["vaults"].as_array().unwrap().len(), 1);
+
+    let (status, response) = fx.call("PUT", "/api/vault", Some(json!({"path": fx.base.join("missing").to_str().unwrap()}))).await;
+    assert_eq!((status, error_code(&response)), (StatusCode::BAD_REQUEST, "not_a_directory"));
+    let inside = fx.base.join("data").join("sneaky");
+    fs::create_dir_all(&inside).unwrap();
+    let (status, response) = fx.call("PUT", "/api/vault", Some(json!({"path": inside.to_str().unwrap()}))).await;
+    assert_eq!((status, error_code(&response)), (StatusCode::BAD_REQUEST, "vault_overlaps_data"));
+    let (status, response) = fx.call("PUT", "/api/vault", Some(json!({"path": ""}))).await;
+    assert_eq!((status, error_code(&response)), (StatusCode::BAD_REQUEST, "bad_request"));
+    let (_, state) = fx.call("GET", "/api/state", None).await;
+    assert_eq!(state["vault"]["path"], a.to_str().unwrap(), "refused changes leave the vault as it was");
+}
+
+#[tokio::test]
+async fn moved_is_refused_while_the_folder_exists() {
+    let fx = Fx::new();
+    let a = fx.vault("vault-a", 1);
+    fx.call("PUT", "/api/vault", Some(json!({"path": a.to_str().unwrap()}))).await;
+    let elsewhere = fx.vault("elsewhere", 0);
+    let (status, body) = fx.call("POST", "/api/vault/moved", Some(json!({"path": elsewhere.to_str().unwrap()}))).await;
+    assert_eq!((status, error_code(&body)), (StatusCode::CONFLICT, "folder_still_exists"));
+    let moved = fx.base.join("vault-a-moved");
+    fs::rename(&a, &moved).unwrap();
+    let (status, _) = fx.call("POST", "/api/vault/moved", Some(json!({"path": moved.to_str().unwrap()}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, state) = fx.call("GET", "/api/state", None).await;
+    assert_eq!(state["vault"]["path"], moved.to_str().unwrap());
+}
+
+// ---- the lock -------------------------------------------------------------------------
+
+#[tokio::test]
+async fn every_setting_is_a_409_while_a_job_runs_and_the_state_says_locked() {
+    let fx = Fx::new();
+    let a = fx.vault("vault-a", 1);
+    fx.call("PUT", "/api/vault", Some(json!({"path": a.to_str().unwrap()}))).await;
+    let id = fx.ws.settings().active_vault.unwrap();
+    let _handle = fx.ws.jobs().begin(id).unwrap();
+
+    let (_, state) = fx.call("GET", "/api/state", None).await;
+    assert_eq!((state["locked"].clone(), state["job"]["state"].clone()), (json!(true), json!("running")));
+
+    let attempts = [
+        ("/api/settings/language", json!({"language": "fa"})),
+        ("/api/settings/port", json!({"port": 9400})),
+        ("/api/settings/ollama-address", json!({"address": "localhost"})),
+        ("/api/settings/ollama-model", json!({"model": "x"})),
+        ("/api/vault", json!({"path": a.to_str().unwrap()})),
+        ("/api/vault/moved", json!({"path": a.to_str().unwrap()})),
+    ];
+    for (uri, body) in attempts {
+        let (status, response) = fx.call(if uri == "/api/vault/moved" { "POST" } else { "PUT" }, uri, Some(body)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{uri}");
+        assert_eq!(error_code(&response), "locked", "{uri}");
+        assert!(response["error"]["message"].as_str().unwrap().to_lowercase().contains("stop"), "{uri}");
+    }
+    assert_eq!(fx.ws.settings().language, None);
+    assert_eq!(fx.ws.settings().port, 7878);
+
+    // After the job ends the same request goes through.
+    fx.ws.jobs().finish(JobOutcome::Stopped);
+    let (status, _) = fx.call("PUT", "/api/settings/language", Some(json!({"language": "fa"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, state) = fx.call("GET", "/api/state", None).await;
+    assert_eq!(state["locked"], false);
+    assert_eq!(state["job"]["last_outcome"]["kind"], "stopped");
+}
+
+// ---- jobs -----------------------------------------------------------------------------
+
+#[tokio::test]
+async fn job_buttons_map_to_the_controller_with_clear_refusals() {
+    let fx = Fx::new();
+    let (status, body) = fx.call("POST", "/api/job/start", None).await;
+    assert_eq!((status, error_code(&body)), (StatusCode::CONFLICT, "no_vault"));
+    for (verb, code) in [("pause", "not_running"), ("resume", "not_running"), ("stop", "not_running")] {
+        let (status, body) = fx.call("POST", &format!("/api/job/{verb}"), None).await;
+        assert_eq!((status, error_code(&body)), (StatusCode::CONFLICT, code), "{verb}");
+    }
+
+    let a = fx.vault("vault-a", 30);
+    fx.call("PUT", "/api/vault", Some(json!({"path": a.to_str().unwrap()}))).await;
+    // Park a job deterministically, then drive it through the API.
+    let id = fx.ws.settings().active_vault.unwrap();
+    let handle = fx.ws.jobs().begin(id).unwrap();
+    let (status, body) = fx.call("POST", "/api/job/start", None).await;
+    assert_eq!((status, error_code(&body)), (StatusCode::CONFLICT, "already_running"));
+    let (status, _) = fx.call("POST", "/api/job/pause", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, state) = fx.call("GET", "/api/state", None).await;
+    assert_eq!(state["job"]["state"], "pausing");
+    let (status, body) = fx.call("POST", "/api/job/resume", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["job"]["state"], "running");
+    let (status, body) = fx.call("POST", "/api/job/resume", None).await;
+    assert_eq!((status, error_code(&body)), (StatusCode::CONFLICT, "not_paused"));
+    let (status, _) = fx.call("POST", "/api/job/stop", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let _ = &handle;
+    fx.ws.jobs().finish(JobOutcome::Stopped);
+}
+
+#[tokio::test]
+async fn a_started_job_runs_to_the_end_and_the_state_reports_its_outcome() {
+    let fx = Fx::new();
+    let a = fx.vault("vault-a", 15);
+    fx.call("PUT", "/api/vault", Some(json!({"path": a.to_str().unwrap()}))).await;
+    let (status, body) = fx.call("POST", "/api/job/start", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["job"]["job_number"], 1);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (_, state) = fx.call("GET", "/api/state", None).await;
+        if state["job"]["state"] == "idle" {
+            let outcome = &state["job"]["last_outcome"];
+            assert_eq!(outcome["kind"], "finished");
+            assert_eq!(outcome["report"]["created"], 15);
+            assert_eq!(outcome["stop_arrived_too_late"], false);
+            break;
+        }
+        assert!(Instant::now() < deadline, "the job did not finish");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+// ---- folders --------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_folder_browser_lists_directory_names_only() {
+    let fx = Fx::new();
+    let root = fx.base.join("browse");
+    fs::create_dir_all(root.join("zeta")).unwrap();
+    fs::create_dir_all(root.join("Alpha")).unwrap();
+    fs::create_dir_all(root.join(".hidden")).unwrap();
+    fs::create_dir_all(root.join("روزهای زمینی")).unwrap();
+    fs::write(root.join("secret.md"), "this file's content must never be listed").unwrap();
+    fs::write(root.join("notes.txt"), "x").unwrap();
+
+    let (status, body) = fx.call("GET", &format!("/api/folders?path={}", encode(root.to_str().unwrap())), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["path"], root.to_str().unwrap());
+    assert_eq!(body["parent"], fx.base.to_str().unwrap());
+    let names: Vec<&str> = body["folders"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec![".hidden", "Alpha", "zeta", "روزهای زمینی"], "directories only, sorted case-insensitively, files never");
+    let hidden = body["folders"].as_array().unwrap().iter().find(|f| f["name"] == ".hidden").unwrap();
+    assert_eq!(hidden["hidden"], true);
+    assert!(!body.to_string().contains("secret"), "no file name or content is ever returned");
+    assert!(!body.to_string().contains("notes.txt"));
+}
+
+#[tokio::test]
+async fn the_folder_browser_starts_at_home_and_refuses_bad_paths() {
+    let fx = Fx::new();
+    let (status, body) = fx.call("GET", "/api/folders", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["path"].is_string() && body["folders"].is_array());
+    assert!(body["home"].is_string());
+
+    let missing = fx.base.join("nope");
+    let (status, body) = fx.call("GET", &format!("/api/folders?path={}", encode(missing.to_str().unwrap())), None).await;
+    assert_eq!((status, error_code(&body)), (StatusCode::NOT_FOUND, "not_found"));
+    let file = fx.base.join("a-file");
+    fs::write(&file, "x").unwrap();
+    let (status, body) = fx.call("GET", &format!("/api/folders?path={}", encode(file.to_str().unwrap())), None).await;
+    assert_eq!((status, error_code(&body)), (StatusCode::BAD_REQUEST, "not_a_directory"));
+    let (status, body) = fx.call("GET", "/api/folders?path=relative/dir", None).await;
+    assert_eq!((status, error_code(&body)), (StatusCode::BAD_REQUEST, "bad_request"));
+    // `..` is resolved, not trusted: the answer carries the canonical path.
+    let detour = format!("{}/browse/../", fx.base.to_str().unwrap());
+    fs::create_dir_all(fx.base.join("browse")).unwrap();
+    let (status, body) = fx.call("GET", &format!("/api/folders?path={}", encode(&detour)), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["path"], fx.base.to_str().unwrap());
+}
+
+/// Percent-encode everything that is not unreserved.
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+// ---- ollama ---------------------------------------------------------------------------
+
+fn fake_ollama(body: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for _ in 0..8 {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let mut buffer = [0u8; 1024];
+            let _ = stream.read(&mut buffer);
+            let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    address
+}
+
+const TAGS: &str = r#"{"models":[{"name":"zeta:latest","size":2000000000,"details":{"parameter_size":"3B","quantization_level":"Q4_K_M","family":"llama"}},{"name":"alpha:7b","size":4100000000}]}"#;
+
+#[tokio::test]
+async fn ollama_is_found_and_its_models_listed_with_the_active_one_marked() {
+    let address = fake_ollama(TAGS);
+    let fx = Fx::with_probe(OllamaProbe {
+        timeouts: Timeouts { connect: Duration::from_millis(500), read: Duration::from_millis(500) },
+        env_host: None,
+        fallback_addresses: vec![],
+    });
+    fx.call("PUT", "/api/settings/ollama-address", Some(json!({"address": address}))).await;
+    fx.call("PUT", "/api/settings/ollama-model", Some(json!({"model": "alpha:7b"}))).await;
+
+    let (status, body) = fx.call("GET", "/api/ollama", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["found"], true);
+    assert_eq!(body["address"], address);
+    assert_eq!(body["loopback"], true);
+    assert_eq!(body["privacy_warning"], false);
+    let names: Vec<&str> = body["models"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["alpha:7b", "zeta:latest"]);
+    assert_eq!(body["models"][1]["size_bytes"], 2_000_000_000u64);
+    assert_eq!(body["models"][1]["parameter_size"], "3B");
+    assert_eq!(body["active_model"], "alpha:7b");
+    assert_eq!(body["active_model_installed"], true);
+}
+
+#[tokio::test]
+async fn a_chosen_model_that_is_not_installed_is_reported_as_such() {
+    let address = fake_ollama(TAGS);
+    let fx = Fx::new();
+    fx.call("PUT", "/api/settings/ollama-address", Some(json!({"address": address}))).await;
+    fx.call("PUT", "/api/settings/ollama-model", Some(json!({"model": "gone:1b"}))).await;
+    let (_, body) = fx.call("GET", "/api/ollama", None).await;
+    assert_eq!((body["found"].clone(), body["active_model_installed"].clone()), (json!(true), json!(false)));
+}
+
+#[tokio::test]
+async fn when_nothing_answers_every_address_tried_is_listed_with_its_reason() {
+    let dead = {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", probe.local_addr().unwrap())
+    };
+    let fx = Fx::with_probe(OllamaProbe {
+        timeouts: Timeouts { connect: Duration::from_millis(300), read: Duration::from_millis(300) },
+        env_host: None,
+        fallback_addresses: vec![],
+    });
+    fx.call("PUT", "/api/settings/ollama-address", Some(json!({"address": dead}))).await;
+    let (status, body) = fx.call("GET", "/api/ollama", None).await;
+    assert_eq!(status, StatusCode::OK, "not finding Ollama is an answer, not an error");
+    assert_eq!(body["found"], false);
+    let attempts = body["attempts"].as_array().unwrap();
+    assert_eq!(attempts[0]["address"], dead);
+    assert_eq!(attempts[0]["error"]["kind"], "refused");
+    assert_eq!(body["models"], json!([]));
+}
+
+// ---- more guards and signals ----------------------------------------------------------
+
+#[tokio::test]
+async fn a_cross_site_request_is_refused_even_without_an_origin_header() {
+    let fx = Fx::new();
+    for site in ["cross-site", "same-site"] {
+        let request = Request::builder()
+            .method("PUT")
+            .uri("/api/settings/language")
+            .header("host", "127.0.0.1:7878")
+            .header("sec-fetch-site", site)
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"language":"fa"}"#))
+            .unwrap();
+        let response = fx.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{site}");
+    }
+    assert_eq!(fx.ws.settings().language, None);
+    for site in ["same-origin", "none"] {
+        let request = Request::builder()
+            .method("PUT")
+            .uri("/api/settings/language")
+            .header("host", "127.0.0.1:7878")
+            .header("sec-fetch-site", site)
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"language":"fa"}"#))
+            .unwrap();
+        let response = fx.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{site}");
+    }
+}
+
+#[tokio::test]
+async fn changing_to_a_different_port_signals_a_restart_and_the_same_port_does_not() {
+    let fx = Fx::new();
+    let signal = fx.state.port_changed();
+    let free = {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port()
+    };
+    let (status, _) = fx.call("PUT", "/api/settings/port", Some(json!({"port": 7878}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), signal.notified()).await.is_err(),
+        "no restart is asked for when the port does not change"
+    );
+    if free >= 1024 {
+        let (status, _) = fx.call("PUT", "/api/settings/port", Some(json!({"port": free}))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), signal.notified()).await.is_ok(),
+            "the listener must be told to restart"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_ollama_that_is_not_on_this_machine_raises_the_privacy_warning() {
+    // A server listening on a non-loopback address of this machine, when there is one.
+    let Some(lan_ip) = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| s.connect("8.8.8.8:80").and_then(|_| s.local_addr()))
+        .ok()
+        .map(|a| a.ip())
+        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+    else {
+        return; // this machine has no network address to test with
+    };
+    let listener = TcpListener::bind((lan_ip, 0)).unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buffer = [0u8; 1024];
+            let _ = stream.read(&mut buffer);
+            let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{TAGS}", TAGS.len());
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    let fx = Fx::with_probe(OllamaProbe {
+        timeouts: Timeouts { connect: Duration::from_millis(800), read: Duration::from_millis(800) },
+        env_host: None,
+        fallback_addresses: vec![],
+    });
+    fx.call("PUT", "/api/settings/ollama-address", Some(json!({"address": address}))).await;
+    let (_, body) = fx.call("GET", "/api/ollama", None).await;
+    assert_eq!(body["found"], true);
+    assert_eq!(body["loopback"], false);
+    assert_eq!(body["privacy_warning"], true, "note text would leave this machine");
+}
+
+#[tokio::test]
+async fn the_page_itself_is_served_at_the_root() {
+    let fx = Fx::new();
+    let request = Request::builder().method("GET").uri("/").header("host", "127.0.0.1:7878").body(Body::empty()).unwrap();
+    let response = fx.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let content_type = response.headers().get("content-type").unwrap().to_str().unwrap().to_string();
+    assert!(content_type.starts_with("text/html"), "{content_type}");
+    // And it is guarded like everything else.
+    let request = Request::builder().method("GET").uri("/").header("host", "evil.example:7878").body(Body::empty()).unwrap();
+    assert_eq!(fx.app.clone().oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN);
+}
