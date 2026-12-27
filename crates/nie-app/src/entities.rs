@@ -32,12 +32,13 @@ use nie_analysis::{
 };
 use nie_domain::{
     BlockId, BlockKind, CandidateDecision, DecodedSource, DocumentId, DocumentLifecycle, Entity,
-    EntityCandidateId, EntityKind, ProposalSource, Relation, RelationCandidateId, ReviewState,
-    RevisionId, SourceRootId,
+    EntityCandidateId, EntityId, EntityJudgement, EntityJudgementKind, EntityKind, EntityLink,
+    EntityLinkId, EntityLinkKind, MentionId, ProposalSource, Relation, RelationCandidateId,
+    ReviewState, RevisionId, SourceRootId,
 };
 use nie_ollama::{generate, OllamaError, Timeouts};
 use nie_storage::{
-    EntityCandidateRecord, EntityRecord, MotifBasis, NewEntityCandidate, NewMention,
+    EntityCandidateRecord, EntityRecord, MentionRecord, MotifBasis, NewEntityCandidate, NewMention,
     NewMotifCandidate, NewRelationCandidate, ProposalCounts, RecurrenceBasis,
     RelationCandidateRecord, RelationRecord, StoredBlock, StoredDocument,
 };
@@ -68,6 +69,39 @@ pub struct ExtractionModelError {
     pub code: &'static str,
     /// Detail for the author.
     pub message: String,
+}
+
+/// One entity merge or split link with the other entity named
+/// (DEC-029).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityLinkDetail {
+    /// The link itself, superseded or not.
+    pub link: EntityLink,
+    /// The entity at the other end.
+    pub other_entity_id: EntityId,
+    /// Its current label.
+    pub other_label: String,
+    /// Its registered kind (merge does not require kinds to match).
+    pub other_kind: EntityKind,
+}
+
+/// Everything the page shows for one accepted entity (DEC-029): the
+/// mentions it currently owns, its merge/split links, and the
+/// merge/unmerge/split judgements that touched those links, oldest
+/// first. (Candidate acceptance is the candidate judgement's record,
+/// shown with the candidate.)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityDetail {
+    /// The entity itself.
+    pub entity: Entity,
+    /// Mentions it currently owns.
+    pub mention_count: usize,
+    /// Those mentions with exact evidence, oldest first.
+    pub mentions: Vec<MentionRecord>,
+    /// All links touching the entity, current and superseded.
+    pub links: Vec<EntityLinkDetail>,
+    /// The judgements behind those links and their unmerges.
+    pub judgements: Vec<EntityJudgement>,
 }
 
 /// What one extraction run did.
@@ -959,5 +993,164 @@ impl App {
             now_ms,
         )?;
         Ok(())
+    }
+    /// Entity merge/split links; superseded ones only when asked.
+    pub fn entity_links(&self, include_superseded: bool) -> Result<Vec<EntityLink>, AppError> {
+        Ok(self.store().entity_links(include_superseded)?)
+    }
+
+    /// One accepted entity in full (DEC-029), or `None` when it does
+    /// not exist.
+    pub fn entity_detail(&self, entity: EntityId) -> Result<Option<EntityDetail>, AppError> {
+        let records = self.store().entities()?;
+        let Some(record) = records.iter().find(|record| record.entity.id() == entity) else {
+            return Ok(None);
+        };
+        let labels: std::collections::HashMap<EntityId, (String, EntityKind)> = records
+            .iter()
+            .map(|record| {
+                (
+                    record.entity.id(),
+                    (record.entity.label().to_string(), record.entity.kind()),
+                )
+            })
+            .collect();
+        let mut judgement_ids = std::collections::HashSet::new();
+        let mut links = Vec::new();
+        for link in self.store().entity_links(true)? {
+            let other = if link.entity_a() == entity {
+                link.entity_b()
+            } else if link.entity_b() == entity {
+                link.entity_a()
+            } else {
+                continue;
+            };
+            judgement_ids.insert(link.judgement_id());
+            if let Some(superseding) = link.superseded_by_judgement() {
+                judgement_ids.insert(superseding);
+            }
+            let (other_label, other_kind) = labels
+                .get(&other)
+                .cloned()
+                .unwrap_or_else(|| (String::new(), EntityKind::Unknown));
+            links.push(EntityLinkDetail {
+                link,
+                other_entity_id: other,
+                other_label,
+                other_kind,
+            });
+        }
+        let judgements = self
+            .store()
+            .entity_judgements()?
+            .into_iter()
+            .filter(|judgement| judgement_ids.contains(&judgement.id()))
+            .collect();
+        Ok(Some(EntityDetail {
+            entity: record.entity.clone(),
+            mention_count: record.mention_count,
+            mentions: self.store().entity_mentions(entity)?,
+            links,
+            judgements,
+        }))
+    }
+
+    /// Merge two accepted entities by a recorded judgement (DEC-029):
+    /// both records keep their names, kinds and evidence; search
+    /// filtering reads through the merged group. Kinds need not
+    /// match.
+    pub fn merge_entities(
+        &mut self,
+        a: EntityId,
+        b: EntityId,
+        judgement: &HumanJudgement,
+    ) -> Result<EntityLink, AppError> {
+        let now_ms = self.now_ms();
+        let record = EntityJudgement::new(
+            self.ids().judgement_id(),
+            EntityJudgementKind::Merge,
+            judgement.decided_by(),
+            judgement.reason().map(str::to_string),
+            now_ms,
+        )?;
+        let link = EntityLink::new(
+            self.ids().entity_link_id(),
+            a,
+            b,
+            EntityLinkKind::Merge,
+            record.id(),
+            now_ms,
+        )?;
+        self.store_mut().merge_entities(&link, &record)?;
+        Ok(link)
+    }
+
+    /// Unmerge by a recorded judgement: the link is superseded,
+    /// evidence untouched (DEC-029).
+    pub fn unmerge_entity(
+        &mut self,
+        link: EntityLinkId,
+        judgement: &HumanJudgement,
+    ) -> Result<(), AppError> {
+        let record = EntityJudgement::new(
+            self.ids().judgement_id(),
+            EntityJudgementKind::Unmerge,
+            judgement.decided_by(),
+            judgement.reason().map(str::to_string),
+            self.now_ms(),
+        )?;
+        self.store_mut().unmerge_entity(link, &record)?;
+        Ok(())
+    }
+
+    /// Split selected mentions of an accepted entity onto a fresh
+    /// accepted entity with the chosen label and kind, by a recorded
+    /// judgement (DEC-029). The mentions keep their exact evidence
+    /// and provenance; the reassignment is recorded, never a silent
+    /// rewrite, and nothing is deleted.
+    pub fn split_entity(
+        &mut self,
+        entity: EntityId,
+        label: &str,
+        kind: EntityKind,
+        moved: &[MentionId],
+        judgement: &HumanJudgement,
+    ) -> Result<(Entity, EntityLink), AppError> {
+        let label = label.trim();
+        if label.is_empty() {
+            return Err(nie_domain::EntityError::EmptyName.into());
+        }
+        let normalized = name_key(label);
+        if normalized.is_empty() {
+            return Err(nie_domain::EntityError::EmptyName.into());
+        }
+        let now_ms = self.now_ms();
+        let record = EntityJudgement::new(
+            self.ids().judgement_id(),
+            EntityJudgementKind::Split,
+            judgement.decided_by(),
+            judgement.reason().map(str::to_string),
+            now_ms,
+        )?;
+        let link = EntityLink::new(
+            self.ids().entity_link_id(),
+            entity,
+            self.ids().entity_id(),
+            EntityLinkKind::Split,
+            record.id(),
+            now_ms,
+        )?;
+        let candidate_judgement_id = self.ids().judgement_id();
+        let branch = self.store_mut().split_entity(
+            label,
+            &normalized,
+            kind,
+            &link,
+            &record,
+            candidate_judgement_id,
+            moved,
+            now_ms,
+        )?;
+        Ok((branch, link))
     }
 }

@@ -8,14 +8,19 @@
 //! the very next search without a restart or re-ingest. Entity and motif
 //! filtering (DEC-027) works the same way over accepted entities' mentions
 //! and accepted motifs' occurrences in each document's active revision.
+//! Merged entities and motifs (DEC-029) filter as one group, transitively,
+//! like merged stories; annotation still names the record actually
+//! present in the document, with group members sorted first so the
+//! display cap never hides why a hit matched.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
 use nie_domain::{
-    BlockKind, DecodedSource, DocumentId, DocumentLifecycle, EntityId, MembershipRole,
-    MembershipTarget, MotifId, RevisionId, RevisionStatus, SourceRootId, StoryId, StoryLinkKind,
+    BlockKind, DecodedSource, DocumentId, DocumentLifecycle, EntityId, EntityLinkKind,
+    MembershipRole, MembershipTarget, MotifId, MotifLinkKind, RevisionId, RevisionStatus,
+    SourceRootId, StoryId, StoryLinkKind,
 };
 use nie_search::{
     HitEntity, HitMotif, HitStory, InvertedIndex, SearchBackend, SearchDocument, SearchResults,
@@ -209,6 +214,56 @@ fn merge_closure(app: &App, story: StoryId) -> Result<BTreeSet<StoryId>, AppErro
     }
 }
 
+/// The entities a filter on `entity` covers: itself plus everything
+/// joined to it by current merge links, transitively (DEC-029).
+/// Merged entities are one thing for reading; unmerging supersedes
+/// the link and the filter narrows again.
+fn entity_merge_closure(app: &App, entity: EntityId) -> Result<BTreeSet<EntityId>, AppError> {
+    let links = app.store().entity_links(false)?;
+    let mut closure: BTreeSet<EntityId> = [entity].into_iter().collect();
+    loop {
+        let before = closure.len();
+        for link in links
+            .iter()
+            .filter(|link| link.kind() == EntityLinkKind::Merge)
+        {
+            if closure.contains(&link.entity_a()) {
+                closure.insert(link.entity_b());
+            }
+            if closure.contains(&link.entity_b()) {
+                closure.insert(link.entity_a());
+            }
+        }
+        if closure.len() == before {
+            return Ok(closure);
+        }
+    }
+}
+
+/// The motifs a filter on `motif` covers, transitively (DEC-029):
+/// the motif twin of [`entity_merge_closure`].
+fn motif_merge_closure(app: &App, motif: MotifId) -> Result<BTreeSet<MotifId>, AppError> {
+    let links = app.store().motif_links(false)?;
+    let mut closure: BTreeSet<MotifId> = [motif].into_iter().collect();
+    loop {
+        let before = closure.len();
+        for link in links
+            .iter()
+            .filter(|link| link.kind() == MotifLinkKind::Merge)
+        {
+            if closure.contains(&link.motif_a()) {
+                closure.insert(link.motif_b());
+            }
+            if closure.contains(&link.motif_b()) {
+                closure.insert(link.motif_a());
+            }
+        }
+        if closure.len() == before {
+            return Ok(closure);
+        }
+    }
+}
+
 /// The filters one search can carry (DEC-021, DEC-027). Every present
 /// filter must hold (AND), matching how story and role already combine;
 /// each names at most one story, role, entity or motif, like the page's
@@ -219,11 +274,11 @@ pub struct SearchFilters {
     pub story: Option<StoryId>,
     /// Restrict to memberships with this registered role.
     pub role: Option<MembershipRole>,
-    /// Restrict to documents mentioning this accepted entity in their
-    /// active revision.
+    /// Restrict to documents mentioning this accepted entity — or an
+    /// entity merged with it (DEC-029) — in their active revision.
     pub entity: Option<EntityId>,
-    /// Restrict to documents where this accepted motif occurs in their
-    /// active revision.
+    /// Restrict to documents where this accepted motif — or a motif
+    /// merged with it (DEC-029) — occurs in their active revision.
     pub motif: Option<MotifId>,
 }
 
@@ -242,8 +297,8 @@ pub(crate) struct SearchScope {
     by_document: HashMap<DocumentId, Vec<ResolvedMembership>>,
     entities_by_document: HashMap<DocumentId, Vec<HitEntity>>,
     motifs_by_document: HashMap<DocumentId, Vec<HitMotif>>,
-    entity_filter: Option<EntityId>,
-    motif_filter: Option<MotifId>,
+    entity_filter: Option<BTreeSet<EntityId>>,
+    motif_filter: Option<BTreeSet<MotifId>>,
 }
 
 /// Resolve the filters against current memberships and accepted
@@ -306,20 +361,28 @@ pub(crate) fn search_scope(app: &App, filters: &SearchFilters) -> Result<SearchS
                 .collect(),
         );
     }
-    if let Some(entity) = filters.entity {
+    let entity_group = filters
+        .entity
+        .map(|entity| entity_merge_closure(app, entity))
+        .transpose()?;
+    if let Some(group) = &entity_group {
         restrict(
             entity_presence
                 .iter()
-                .filter(|presence| presence.entity_id == entity)
+                .filter(|presence| group.contains(&presence.entity_id))
                 .map(|presence| presence.document_id)
                 .collect(),
         );
     }
-    if let Some(motif) = filters.motif {
+    let motif_group = filters
+        .motif
+        .map(|motif| motif_merge_closure(app, motif))
+        .transpose()?;
+    if let Some(group) = &motif_group {
         restrict(
             motif_presence
                 .iter()
-                .filter(|presence| presence.motif_id == motif)
+                .filter(|presence| group.contains(&presence.motif_id))
                 .map(|presence| presence.document_id)
                 .collect(),
         );
@@ -360,8 +423,8 @@ pub(crate) fn search_scope(app: &App, filters: &SearchFilters) -> Result<SearchS
         by_document,
         entities_by_document,
         motifs_by_document,
-        entity_filter: filters.entity,
-        motif_filter: filters.motif,
+        entity_filter: entity_group,
+        motif_filter: motif_group,
     })
 }
 
@@ -391,7 +454,12 @@ pub(crate) fn annotate(results: &mut SearchResults, scope: &SearchScope) {
         if let Some(entities) = scope.entities_by_document.get(&hit.document_id) {
             let mut entities = entities.clone();
             entities.sort_by(|a, b| {
-                let filtered = |entity: &HitEntity| scope.entity_filter == Some(entity.entity_id);
+                let filtered = |entity: &HitEntity| {
+                    scope
+                        .entity_filter
+                        .as_ref()
+                        .is_some_and(|group| group.contains(&entity.entity_id))
+                };
                 filtered(b)
                     .cmp(&filtered(a))
                     .then_with(|| b.mention_count.cmp(&a.mention_count))
@@ -404,7 +472,12 @@ pub(crate) fn annotate(results: &mut SearchResults, scope: &SearchScope) {
         if let Some(motifs) = scope.motifs_by_document.get(&hit.document_id) {
             let mut motifs = motifs.clone();
             motifs.sort_by(|a, b| {
-                let filtered = |motif: &HitMotif| scope.motif_filter == Some(motif.motif_id);
+                let filtered = |motif: &HitMotif| {
+                    scope
+                        .motif_filter
+                        .as_ref()
+                        .is_some_and(|group| group.contains(&motif.motif_id))
+                };
                 filtered(b)
                     .cmp(&filtered(a))
                     .then_with(|| b.occurrence_count.cmp(&a.occurrence_count))

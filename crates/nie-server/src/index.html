@@ -521,7 +521,54 @@ const CATALOGS = {
     "error_no_model": "No model is chosen, so only deterministic candidates were extracted.",
     "error_model_unreachable": "Ollama did not answer, so only deterministic candidates were extracted.",
     "error_model_http": "Ollama refused the model (is it installed?), so only deterministic candidates were extracted.",
-    "error_model_malformed": "Ollama's answer was not understood, so only deterministic candidates were extracted."
+    "error_model_malformed": "Ollama's answer was not understood, so only deterministic candidates were extracted.",
+    "entity_source_split": "created by a split",
+    "entity_details": "Details",
+    "entity_details_hide": "Hide details",
+    "entity_no_mentions": "No mentions recorded.",
+    "entity_merge": "Merge",
+    "entity_merge_pick": "Merge with…",
+    "entity_merge_confirm": "Merge the entities {label} and {other}? Both names, kinds and all their mentions stay; search covers both, and you can unmerge later. Nothing is deleted.",
+    "entity_merged_with": "Merged with {label}",
+    "entity_split_from": "Split off from {label}",
+    "entity_split_into": "Split off into {label}",
+    "entity_unmerge": "Unmerge",
+    "entity_unmerge_confirm": "Unmerge {label} and {other}? The link is superseded and stays in the history; mentions do not move.",
+    "entity_split": "Split selected mentions out",
+    "entity_split_label_placeholder": "Name of the new entity…",
+    "entity_split_hint": "Tick mentions above, name the new entity and choose its kind, then split. The original entity keeps its identity and the rest of its mentions; nothing is deleted.",
+    "entity_split_confirm": "Move the ticked mentions out of {label} into a new entity named {other}? The mentions keep their exact evidence; the move is recorded in the history.",
+    "entity_split_none": "Tick at least one mention to split out first.",
+    "entity_history": "Decision history",
+    "entity_history_empty": "No merge or split decisions recorded yet.",
+    "entity_judgement_merge": "Entities merged",
+    "entity_judgement_unmerge": "Entity link removed",
+    "entity_judgement_split": "Entity split",
+    "error_unknown_entity_link": "That entity link does not exist.",
+    "error_unknown_mention": "That mention does not exist.",
+    "motif_details": "Details",
+    "motif_details_hide": "Hide details",
+    "motif_no_occurrences": "No occurrences recorded.",
+    "motif_merge": "Merge",
+    "motif_merge_pick": "Merge with…",
+    "motif_merge_confirm": "Merge the motifs {label} and {other}? Both labels and all their occurrences stay; search covers both, and you can unmerge later. Nothing is deleted.",
+    "motif_merged_with": "Merged with {label}",
+    "motif_split_from": "Split off from {label}",
+    "motif_split_into": "Split off into {label}",
+    "motif_unmerge": "Unmerge",
+    "motif_unmerge_confirm": "Unmerge {label} and {other}? The link is superseded and stays in the history; occurrences do not move.",
+    "motif_split": "Split selected occurrences out",
+    "motif_split_label_placeholder": "Name of the new motif…",
+    "motif_split_hint": "Tick occurrences above, name the new motif, then split. The original motif keeps its identity and the rest of its occurrences; nothing is deleted.",
+    "motif_split_confirm": "Move the ticked occurrences out of {label} into a new motif named {other}? The occurrences keep their exact evidence; the move is recorded in the history.",
+    "motif_split_none": "Tick at least one occurrence to split out first.",
+    "motif_history": "Decision history",
+    "motif_history_empty": "No merge or split decisions recorded yet.",
+    "motif_judgement_merge": "Motifs merged",
+    "motif_judgement_unmerge": "Motif link removed",
+    "motif_judgement_split": "Motif split",
+    "error_unknown_motif_link": "That motif link does not exist.",
+    "error_unknown_occurrence": "That occurrence does not exist."
   },
   fa: {
     "title": "NIE — موتور هوش روایی",
@@ -797,7 +844,54 @@ const CATALOGS = {
     "error_no_model": "مدلی انتخاب نشده است، پس فقط کاندیدهای قطعی استخراج شدند.",
     "error_model_unreachable": "Ollama پاسخ نداد، پس فقط کاندیدهای قطعی استخراج شدند.",
     "error_model_http": "Ollama مدل را نپذیرفت (نصب شده است؟)، پس فقط کاندیدهای قطعی استخراج شدند.",
-    "error_model_malformed": "پاسخ Ollama فهمیده نشد، پس فقط کاندیدهای قطعی استخراج شدند."
+    "error_model_malformed": "پاسخ Ollama فهمیده نشد، پس فقط کاندیدهای قطعی استخراج شدند.",
+    "entity_source_split": "از شکافت ساخته شده",
+    "entity_details": "جزئیات",
+    "entity_details_hide": "بستن جزئیات",
+    "entity_no_mentions": "اشاره‌ای ثبت نشده است.",
+    "entity_merge": "یکی کردن",
+    "entity_merge_pick": "یکی کردن با…",
+    "entity_merge_confirm": "موجودیت‌های {label} و {other} یکی شوند؟ هر دو نام و گونه و همهٔ اشاره‌هایشان می‌مانند؛ جست‌وجو هر دو را پوشش می‌دهد و بعداً می‌توانید پیوندشان را بردارید. هیچ چیزی حذف نمی‌شود.",
+    "entity_merged_with": "با {label} یکی شده است",
+    "entity_split_from": "از {label} جدا شده است",
+    "entity_split_into": "به {label} جدا شده است",
+    "entity_unmerge": "جدا کردن پیوند",
+    "entity_unmerge_confirm": "پیوند {label} و {other} برداشته شود؟ پیوند کنار گذاشته می‌شود و در تاریخچه می‌ماند؛ اشاره‌ها جابه‌جا نمی‌شوند.",
+    "entity_split": "جدا کردن اشاره‌های انتخاب‌شده",
+    "entity_split_label_placeholder": "نام موجودیت تازه…",
+    "entity_split_hint": "اشاره‌ها را در بالا انتخاب کنید، نام موجودیت تازه را بنویسید و گونه‌اش را برگزینید، بعد جدا کنید. موجودیت اصلی هویت و بقیهٔ اشاره‌هایش را نگه می‌دارد؛ هیچ چیزی حذف نمی‌شود.",
+    "entity_split_confirm": "اشاره‌های انتخاب‌شده از {label} به موجودیت تازه‌ای به نام {other} بروند؟ اشاره‌ها شاهد دقیقشان را نگه می‌دارند و این جابه‌جایی در تاریخچه ثبت می‌شود.",
+    "entity_split_none": "اول دست‌کم یک اشاره را برای جدا کردن انتخاب کنید.",
+    "entity_history": "تاریخچهٔ تصمیم‌ها",
+    "entity_history_empty": "هنوز تصمیمی برای یکی کردن یا جدا کردن ثبت نشده است.",
+    "entity_judgement_merge": "موجودیت‌ها یکی شدند",
+    "entity_judgement_unmerge": "پیوند موجودیت‌ها برداشته شد",
+    "entity_judgement_split": "موجودیت جدا شد",
+    "error_unknown_entity_link": "چنین پیوند موجودیتی وجود ندارد.",
+    "error_unknown_mention": "چنین اشاره‌ای وجود ندارد.",
+    "motif_details": "جزئیات",
+    "motif_details_hide": "بستن جزئیات",
+    "motif_no_occurrences": "رخدادی ثبت نشده است.",
+    "motif_merge": "یکی کردن",
+    "motif_merge_pick": "یکی کردن با…",
+    "motif_merge_confirm": "موتیف‌های {label} و {other} یکی شوند؟ هر دو نام و همهٔ رخدادهایشان می‌مانند؛ جست‌وجو هر دو را پوشش می‌دهد و بعداً می‌توانید پیوندشان را بردارید. هیچ چیزی حذف نمی‌شود.",
+    "motif_merged_with": "با {label} یکی شده است",
+    "motif_split_from": "از {label} جدا شده است",
+    "motif_split_into": "به {label} جدا شده است",
+    "motif_unmerge": "جدا کردن پیوند",
+    "motif_unmerge_confirm": "پیوند {label} و {other} برداشته شود؟ پیوند کنار گذاشته می‌شود و در تاریخچه می‌ماند؛ رخدادها جابه‌جا نمی‌شوند.",
+    "motif_split": "جدا کردن رخدادهای انتخاب‌شده",
+    "motif_split_label_placeholder": "نام موتیف تازه…",
+    "motif_split_hint": "رخدادها را در بالا انتخاب کنید، نام موتیف تازه را بنویسید و جدا کنید. موتیف اصلی هویت و بقیهٔ رخدادهایش را نگه می‌دارد؛ هیچ چیزی حذف نمی‌شود.",
+    "motif_split_confirm": "رخدادهای انتخاب‌شده از {label} به موتیف تازه‌ای به نام {other} بروند؟ رخدادها شاهد دقیقشان را نگه می‌دارند و این جابه‌جایی در تاریخچه ثبت می‌شود.",
+    "motif_split_none": "اول دست‌کم یک رخداد را برای جدا کردن انتخاب کنید.",
+    "motif_history": "تاریخچهٔ تصمیم‌ها",
+    "motif_history_empty": "هنوز تصمیمی برای یکی کردن یا جدا کردن ثبت نشده است.",
+    "motif_judgement_merge": "موتیف‌ها یکی شدند",
+    "motif_judgement_unmerge": "پیوند موتیف‌ها برداشته شد",
+    "motif_judgement_split": "موتیف جدا شد",
+    "error_unknown_motif_link": "چنین پیوند موتیفی وجود ندارد.",
+    "error_unknown_occurrence": "چنین رخدادی وجود ندارد."
   }
 };
 let lang = "en";
@@ -1388,10 +1482,16 @@ function renderSearchFilters() {
   allEntities.textContent = entities.length === 0
     ? t("search_no_entities") : t("search_all_entities");
   entitySelect.appendChild(allEntities);
+  const entityLabels = new Map(entities.map((entity) => [entity.id, entity.label]));
   for (const entity of entities) {
     const option = document.createElement("option");
     option.value = entity.id;
-    option.textContent = entity.label + " (" + t("kind_" + entity.kind) + ")";
+    // Merged partners are named: filtering by either covers the
+    // whole group (DEC-029).
+    const partners = (entity.merged_with || [])
+      .map((id) => entityLabels.get(id)).filter(Boolean);
+    option.textContent = entity.label + " (" + t("kind_" + entity.kind) + ")" +
+      (partners.length ? " = " + partners.join(" = ") : "");
     entitySelect.appendChild(option);
   }
   entitySelect.value = searchEntityId;
@@ -1405,10 +1505,14 @@ function renderSearchFilters() {
   allMotifs.textContent = motifs.length === 0
     ? t("search_no_motifs") : t("search_all_motifs");
   motifSelect.appendChild(allMotifs);
+  const motifLabels = new Map(motifs.map((motif) => [motif.id, motif.label]));
   for (const motif of motifs) {
     const option = document.createElement("option");
     option.value = motif.id;
-    option.textContent = motif.label;
+    const partners = (motif.merged_with || [])
+      .map((id) => motifLabels.get(id)).filter(Boolean);
+    option.textContent = motif.label +
+      (partners.length ? " = " + partners.join(" = ") : "");
     motifSelect.appendChild(option);
   }
   motifSelect.value = searchMotifId;
@@ -1941,6 +2045,292 @@ function decideRow(onDecide, acceptLabel, rejectLabel) {
   }
   return row;
 }
+
+// ---- accepted entity/motif merge and split (DEC-029) --------------------------------
+// Each accepted entity/motif expands in place: the mentions/occurrences
+// it currently owns (tickable for split), merge with another accepted
+// record, unmerge on current merge links, split ticked evidence onto a
+// fresh record, and the decision history. Every write is a recorded
+// judgement; confirmations say plainly that nothing is deleted.
+let expandedEntityId = "";    // entity whose detail is open ("" = none)
+let entityDetailAnswer = null; // last /api/entities/:id answer
+let expandedMotifId = "";     // motif whose detail is open ("" = none)
+let motifDetailAnswer = null;  // last /api/motifs/:id answer
+
+function kindSelect(current) {
+  const select = document.createElement("select");
+  select.className = "entity-decide";
+  for (const name of ENTITY_KINDS) {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = t("kind_" + name);
+    select.appendChild(option);
+  }
+  if (current) select.value = current;
+  return select;
+}
+
+async function refreshEntities() {
+  await loadEntities();
+}
+
+function evidenceCheckRow(mention, checks) {
+  const row = document.createElement("div");
+  row.className = "row";
+  const check = document.createElement("input");
+  check.type = "checkbox";
+  check.className = "entity-decide";
+  checks.push({ check, id: mention.id });
+  row.appendChild(check);
+  const line = evidenceLine(mention);
+  line.classList.add("grow");
+  row.appendChild(line);
+  return row;
+}
+
+function mergeRow(others, pickKey, mergeKey, onMerge) {
+  const row = document.createElement("div");
+  row.className = "row";
+  const pick = document.createElement("select");
+  pick.className = "grow entity-decide";
+  const hint = document.createElement("option");
+  hint.value = "";
+  hint.textContent = t(pickKey);
+  pick.appendChild(hint);
+  for (const other of others) {
+    const option = document.createElement("option");
+    option.value = other.id;
+    option.textContent = other.label;
+    pick.appendChild(option);
+  }
+  row.appendChild(pick);
+  const merge = document.createElement("button");
+  merge.type = "button";
+  merge.className = "entity-decide";
+  merge.textContent = t(mergeKey);
+  merge.addEventListener("click", () => act(async () => {
+    if (!pick.value) return;
+    const other = others.find((candidate) => candidate.id === pick.value);
+    await onMerge(other);
+  }));
+  row.appendChild(merge);
+  return row;
+}
+
+function linkRows(detail, selfId, aKey, bKey, keys, onUnmerge) {
+  const rows = [];
+  for (const link of detail.links.filter((found) => !found.superseded)) {
+    const row = document.createElement("div");
+    row.className = "row";
+    const text = document.createElement("span");
+    text.className = "grow";
+    text.textContent = link.kind === "merge"
+      ? t(keys.mergedWith, { label: link.other_label })
+      : t(link[aKey] === selfId ? keys.splitInto : keys.splitFrom,
+          { label: link.other_label });
+    row.appendChild(text);
+    if (link.kind === "merge") {
+      const unmerge = document.createElement("button");
+      unmerge.type = "button";
+      unmerge.className = "entity-decide";
+      unmerge.textContent = t(keys.unmerge);
+      unmerge.addEventListener("click", () => act(async () => {
+        if (!confirm(t(keys.unmergeConfirm,
+          { label: detail.label, other: link.other_label }))) return;
+        await onUnmerge(link);
+      }));
+      row.appendChild(unmerge);
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
+function historyBlock(detail, keys) {
+  const fragment = document.createDocumentFragment();
+  const title = document.createElement("h4");
+  title.textContent = t(keys.history);
+  fragment.appendChild(title);
+  if (detail.judgements.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = t(keys.historyEmpty);
+    fragment.appendChild(empty);
+  }
+  const history = document.createElement("ul");
+  history.className = "story-history";
+  for (const judgement of detail.judgements) {
+    const item = document.createElement("li");
+    let text = t(keys.judgementPrefix + judgement.kind) + " · " +
+      t("judgement_by", { name: judgement.decided_by });
+    if (judgement.reason) text += " · " + judgement.reason;
+    item.textContent = text;
+    history.appendChild(item);
+  }
+  fragment.appendChild(history);
+  return fragment;
+}
+
+function renderEntityDetail(entity, detail) {
+  const box = document.createElement("div");
+  box.className = "story-detail";
+  const checks = [];
+  if (detail.mentions.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = t("entity_no_mentions");
+    box.appendChild(empty);
+  }
+  for (const mention of detail.mentions) {
+    box.appendChild(evidenceCheckRow(mention, checks));
+  }
+  const others = ((acceptedEntitiesAnswer && acceptedEntitiesAnswer.entities) || [])
+    .filter((other) => other.id !== entity.id &&
+      !(entity.merged_with || []).includes(other.id));
+  if (others.length > 0) {
+    box.appendChild(mergeRow(others, "entity_merge_pick", "entity_merge",
+      async (other) => {
+        if (!confirm(t("entity_merge_confirm",
+          { label: entity.label, other: other.label }))) return;
+        await api("POST", "/api/entities/" + entity.id + "/merge",
+          { other_entity_id: other.id });
+        await refreshEntities();
+      }));
+  }
+  for (const row of linkRows(detail, entity.id, "entity_a", "entity_b", {
+    mergedWith: "entity_merged_with",
+    splitInto: "entity_split_into",
+    splitFrom: "entity_split_from",
+    unmerge: "entity_unmerge",
+    unmergeConfirm: "entity_unmerge_confirm",
+  }, async (link) => {
+    await api("POST", "/api/entities/" + entity.id + "/unmerge",
+      { link_id: link.id });
+    await refreshEntities();
+  })) box.appendChild(row);
+  if (detail.mentions.length > 1) {
+    const hint = document.createElement("p");
+    hint.className = "muted";
+    hint.textContent = t("entity_split_hint");
+    box.appendChild(hint);
+    const splitRow = document.createElement("div");
+    splitRow.className = "row";
+    const splitLabel = document.createElement("input");
+    splitLabel.type = "text";
+    splitLabel.className = "grow entity-decide";
+    splitLabel.placeholder = t("entity_split_label_placeholder");
+    splitRow.appendChild(splitLabel);
+    const splitKind = kindSelect(entity.kind);
+    splitRow.appendChild(splitKind);
+    const split = document.createElement("button");
+    split.type = "button";
+    split.className = "entity-decide";
+    split.textContent = t("entity_split");
+    split.addEventListener("click", () => act(async () => {
+      const moved = checks.filter((entry) => entry.check.checked)
+        .map((entry) => entry.id);
+      if (moved.length === 0) {
+        notice(t("entity_split_none"));
+        return;
+      }
+      const label = splitLabel.value.trim();
+      if (!label) return;
+      if (!confirm(t("entity_split_confirm",
+        { label: entity.label, other: label }))) return;
+      await api("POST", "/api/entities/" + entity.id + "/split",
+        { label, kind: splitKind.value, mention_ids: moved });
+      await refreshEntities();
+    }));
+    splitRow.appendChild(split);
+    box.appendChild(splitRow);
+  }
+  box.appendChild(historyBlock(detail, {
+    history: "entity_history",
+    historyEmpty: "entity_history_empty",
+    judgementPrefix: "entity_judgement_",
+  }));
+  return box;
+}
+
+function renderMotifDetail(motif, detail) {
+  const box = document.createElement("div");
+  box.className = "story-detail";
+  const checks = [];
+  if (detail.occurrences.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = t("motif_no_occurrences");
+    box.appendChild(empty);
+  }
+  for (const occurrence of detail.occurrences) {
+    box.appendChild(evidenceCheckRow(occurrence, checks));
+  }
+  const others = ((acceptedMotifsAnswer && acceptedMotifsAnswer.motifs) || [])
+    .filter((other) => other.id !== motif.id &&
+      !(motif.merged_with || []).includes(other.id));
+  if (others.length > 0) {
+    box.appendChild(mergeRow(others, "motif_merge_pick", "motif_merge",
+      async (other) => {
+        if (!confirm(t("motif_merge_confirm",
+          { label: motif.label, other: other.label }))) return;
+        await api("POST", "/api/motifs/" + motif.id + "/merge",
+          { other_motif_id: other.id });
+        await refreshEntities();
+      }));
+  }
+  for (const row of linkRows(detail, motif.id, "motif_a", "motif_b", {
+    mergedWith: "motif_merged_with",
+    splitInto: "motif_split_into",
+    splitFrom: "motif_split_from",
+    unmerge: "motif_unmerge",
+    unmergeConfirm: "motif_unmerge_confirm",
+  }, async (link) => {
+    await api("POST", "/api/motifs/" + motif.id + "/unmerge",
+      { link_id: link.id });
+    await refreshEntities();
+  })) box.appendChild(row);
+  if (detail.occurrences.length > 1) {
+    const hint = document.createElement("p");
+    hint.className = "muted";
+    hint.textContent = t("motif_split_hint");
+    box.appendChild(hint);
+    const splitRow = document.createElement("div");
+    splitRow.className = "row";
+    const splitLabel = document.createElement("input");
+    splitLabel.type = "text";
+    splitLabel.className = "grow entity-decide";
+    splitLabel.placeholder = t("motif_split_label_placeholder");
+    splitRow.appendChild(splitLabel);
+    const split = document.createElement("button");
+    split.type = "button";
+    split.className = "entity-decide";
+    split.textContent = t("motif_split");
+    split.addEventListener("click", () => act(async () => {
+      const moved = checks.filter((entry) => entry.check.checked)
+        .map((entry) => entry.id);
+      if (moved.length === 0) {
+        notice(t("motif_split_none"));
+        return;
+      }
+      const label = splitLabel.value.trim();
+      if (!label) return;
+      if (!confirm(t("motif_split_confirm",
+        { label: motif.label, other: label }))) return;
+      await api("POST", "/api/motifs/" + motif.id + "/split",
+        { label, occurrence_ids: moved });
+      await refreshEntities();
+    }));
+    splitRow.appendChild(split);
+    box.appendChild(splitRow);
+  }
+  box.appendChild(historyBlock(detail, {
+    history: "motif_history",
+    historyEmpty: "motif_history_empty",
+    judgementPrefix: "motif_judgement_",
+  }));
+  return box;
+}
+
 function renderEntities() {
   const list = $("entities-list");
   list.innerHTML = "";
@@ -2032,6 +2422,7 @@ function renderEntities() {
     const entities = acceptedEntitiesAnswer.entities;
     $("accepted-entities-status").textContent =
       entities.length === 0 ? t("accepted_entities_empty") : "";
+    const entityLabels = new Map(entities.map((entity) => [entity.id, entity.label]));
     for (const entity of entities) {
       const li = document.createElement("li");
       const name = document.createElement("span");
@@ -2040,9 +2431,35 @@ function renderEntities() {
       li.appendChild(name);
       const meta = document.createElement("span");
       meta.className = "entity-meta";
-      meta.textContent = " · " + t("kind_" + entity.kind) + " · " +
+      let text = " · " + t("kind_" + entity.kind) + " · " +
         t("entity_mentions", { count: num(entity.mention_count) });
+      const partners = (entity.merged_with || [])
+        .map((id) => entityLabels.get(id)).filter(Boolean);
+      if (partners.length > 0) {
+        text += " · " + t("entity_merged_with", { label: partners.join(lang === "fa" ? "، " : ", ") });
+      }
+      meta.textContent = text;
       li.appendChild(meta);
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.textContent = expandedEntityId === entity.id
+        ? t("entity_details_hide") : t("entity_details");
+      toggle.addEventListener("click", () => act(async () => {
+        if (expandedEntityId === entity.id) {
+          expandedEntityId = "";
+          entityDetailAnswer = null;
+          renderEntities();
+          return;
+        }
+        expandedEntityId = entity.id;
+        entityDetailAnswer = await api("GET", "/api/entities/" + entity.id);
+        renderEntities();
+      }));
+      li.appendChild(document.createTextNode(" "));
+      li.appendChild(toggle);
+      if (expandedEntityId === entity.id && entityDetailAnswer) {
+        li.appendChild(renderEntityDetail(entity, entityDetailAnswer.entity));
+      }
       acceptedList.appendChild(li);
     }
   }
@@ -2096,6 +2513,7 @@ function renderEntities() {
     const motifs = acceptedMotifsAnswer.motifs;
     $("accepted-motifs-status").textContent =
       motifs.length === 0 ? t("accepted_motifs_empty") : "";
+    const motifLabels = new Map(motifs.map((motif) => [motif.id, motif.label]));
     for (const motif of motifs) {
       const li = document.createElement("li");
       const label = document.createElement("span");
@@ -2104,11 +2522,37 @@ function renderEntities() {
       li.appendChild(label);
       const meta = document.createElement("span");
       meta.className = "entity-meta";
-      meta.textContent = " · " + t("motif_occurrences", {
+      let text = " · " + t("motif_occurrences", {
         count: num(motif.occurrence_total),
         documents: num(motif.document_count),
       });
+      const partners = (motif.merged_with || [])
+        .map((id) => motifLabels.get(id)).filter(Boolean);
+      if (partners.length > 0) {
+        text += " · " + t("motif_merged_with", { label: partners.join(lang === "fa" ? "، " : ", ") });
+      }
+      meta.textContent = text;
       li.appendChild(meta);
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.textContent = expandedMotifId === motif.id
+        ? t("motif_details_hide") : t("motif_details");
+      toggle.addEventListener("click", () => act(async () => {
+        if (expandedMotifId === motif.id) {
+          expandedMotifId = "";
+          motifDetailAnswer = null;
+          renderEntities();
+          return;
+        }
+        expandedMotifId = motif.id;
+        motifDetailAnswer = await api("GET", "/api/motifs/" + motif.id);
+        renderEntities();
+      }));
+      li.appendChild(document.createTextNode(" "));
+      li.appendChild(toggle);
+      if (expandedMotifId === motif.id && motifDetailAnswer) {
+        li.appendChild(renderMotifDetail(motif, motifDetailAnswer.motif));
+      }
       acceptedMotifList.appendChild(li);
     }
   }
@@ -2126,6 +2570,12 @@ async function loadEntities() {
   acceptedEntitiesAnswer = await api("GET", "/api/entities");
   motifsAnswer = await api("GET", "/api/motif-candidates");
   acceptedMotifsAnswer = await api("GET", "/api/motifs");
+  if (expandedEntityId) {
+    entityDetailAnswer = await api("GET", "/api/entities/" + expandedEntityId);
+  }
+  if (expandedMotifId) {
+    motifDetailAnswer = await api("GET", "/api/motifs/" + expandedMotifId);
+  }
   renderEntities();
   renderSearchFilters();
 }

@@ -112,6 +112,18 @@ impl From<WorkspaceError> for ApiError {
             WorkspaceError::App(AppError::Store(StoreError::InvalidEntityOperation(_))) => {
                 Self::new(StatusCode::CONFLICT, "entity_conflict", message)
             }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownEntityLink(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_entity_link", message)
+            }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownMention(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_mention", message)
+            }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownMotifLink(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_motif_link", message)
+            }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownOccurrence(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_occurrence", message)
+            }
             WorkspaceError::App(AppError::Store(StoreError::UnknownMotifCandidate(_))) => {
                 Self::new(StatusCode::NOT_FOUND, "unknown_motif_candidate", message)
             }

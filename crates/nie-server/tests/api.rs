@@ -2064,3 +2064,336 @@ async fn stories_merge_unmerge_split_and_membership_edits_by_judgement() {
         assert!(kinds.contains(&kind), "{kind} missing from {kinds:?}");
     }
 }
+
+// ---- entity and motif merge/split API (DEC-029) ----------------------------------------
+
+#[tokio::test]
+async fn entities_and_motifs_merge_unmerge_split_by_judgement() {
+    let fx = Fx::new();
+    let vault = fx.base.join("vault-merge-split");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(
+        vault.join("a.md"),
+        "---\ncharacter: ایرج\nmotif: سایهٔ خط‌خطی\n---\nکتاب و [[ایرج]] اینجاست.\n",
+    )
+    .unwrap();
+    fs::write(
+        vault.join("b.md"),
+        "---\ncharacter: آقای ایرج\nmotif: قاب خالی\n---\nکتاب دیگری\n",
+    )
+    .unwrap();
+    fs::write(vault.join("c.md"), "کتاب بی‌ربط\n").unwrap();
+    fx.call(
+        "PUT",
+        "/api/vault",
+        Some(json!({ "path": vault.to_str().unwrap() })),
+    )
+    .await;
+    fx.call("POST", "/api/job/start", None).await;
+    assert!(fx.ws.jobs().wait_idle(Duration::from_secs(30)));
+    fx.call("POST", "/api/entities/extract", Some(json!({})))
+        .await;
+
+    let accept_entity = |name: &'static str| {
+        let fx = &fx;
+        async move {
+            let (_, body) = fx.call("GET", "/api/entity-candidates", None).await;
+            let candidate = body["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|candidate| candidate["name"] == name)
+                .unwrap_or_else(|| panic!("{name} proposed: {body}"))
+                .clone();
+            let (status, body) = fx
+                .call(
+                    "POST",
+                    &format!(
+                        "/api/entity-candidates/{}/accept",
+                        candidate["id"].as_i64().unwrap()
+                    ),
+                    Some(json!({ "decided_by": "منوچهر" })),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["entity"]["id"].as_str().unwrap().to_string()
+        }
+    };
+    let iraj = accept_entity("ایرج").await;
+    let agha = accept_entity("آقای ایرج").await;
+    let accept_motif = |part: &'static str| {
+        let fx = &fx;
+        async move {
+            let (_, body) = fx.call("GET", "/api/motif-candidates", None).await;
+            let candidate = body["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|candidate| {
+                    candidate["label"]
+                        .as_str()
+                        .is_some_and(|label| label.contains(part))
+                })
+                .unwrap_or_else(|| panic!("motif {part} proposed: {body}"))
+                .clone();
+            let (status, body) = fx
+                .call(
+                    "POST",
+                    &format!(
+                        "/api/motif-candidates/{}/accept",
+                        candidate["id"].as_i64().unwrap()
+                    ),
+                    Some(json!({ "decided_by": "منوچهر" })),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["motif"]["id"].as_str().unwrap().to_string()
+        }
+    };
+    let shadow = accept_motif("سایه").await;
+    let frame = accept_motif("قاب").await;
+
+    // Anonymous judgement is refused; a named merge links the entities.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/entities/{iraj}/merge"),
+            Some(json!({ "other_entity_id": agha, "decided_by": "  " })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/entities/{iraj}/merge"),
+            Some(json!({
+                "other_entity_id": agha,
+                "decided_by": "منوچهر",
+                "reason": "یک نفر است"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let entity_link = body["link"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["link"]["kind"], "merge");
+
+    // The merged filter covers both entities' documents; the accepted
+    // list names the merge partners.
+    let query = percent_encode("کتاب");
+    let (status, body) = fx
+        .call("GET", &format!("/api/search?q={query}&entity={iraj}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hits"].as_array().unwrap().len(), 2, "{body}");
+    let (_, body) = fx.call("GET", "/api/entities", None).await;
+    let listed = body["entities"].as_array().unwrap();
+    let iraj_row = listed.iter().find(|row| row["id"] == iraj).unwrap();
+    assert_eq!(iraj_row["merged_with"], json!([agha]));
+
+    // Detail shows mentions with ids, the merge link and history.
+    let (status, body) = fx.call("GET", &format!("/api/entities/{iraj}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let detail = &body["entity"];
+    assert_eq!(detail["label"], "ایرج");
+    assert_eq!(detail["mentions"].as_array().unwrap().len(), 2, "{body}");
+    assert!(detail["mentions"][0]["id"].as_i64().is_some());
+    assert_eq!(detail["links"][0]["other_label"], "آقای ایرج");
+    assert_eq!(detail["links"][0]["superseded"], false);
+    assert_eq!(detail["judgements"][0]["kind"], "merge");
+    assert_eq!(detail["judgements"][0]["decided_by"], "منوچهر");
+    let (status, body) = fx
+        .call(
+            "GET",
+            "/api/entities/00000000-0000-0000-0000-000000000099",
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_entity")
+    );
+
+    // Split-all and split-none are conflicts; splitting one mention
+    // onto a fresh entity works and the histories record it.
+    let mention_ids: Vec<i64> = detail["mentions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|mention| mention["id"].as_i64().unwrap())
+        .collect();
+    for moved in [json!([]), json!(mention_ids)] {
+        let (status, body) = fx
+            .call(
+                "POST",
+                &format!("/api/entities/{iraj}/split"),
+                Some(json!({
+                    "label": "ایرجِ جوان",
+                    "kind": "character",
+                    "mention_ids": moved,
+                    "decided_by": "منوچهر"
+                })),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (StatusCode::CONFLICT, "entity_conflict"),
+            "{body}"
+        );
+    }
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/entities/{iraj}/split"),
+            Some(json!({
+                "label": "ایرجِ جوان",
+                "kind": "character",
+                "mention_ids": [mention_ids[0]],
+                "decided_by": "منوچهر"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["entity"]["label"], "ایرجِ جوان");
+    assert_eq!(body["link"]["kind"], "split");
+    let branch = body["entity"]["id"].as_str().unwrap().to_string();
+    let (_, body) = fx
+        .call("GET", &format!("/api/entities/{branch}"), None)
+        .await;
+    assert_eq!(body["entity"]["mentions"].as_array().unwrap().len(), 1);
+    assert_eq!(body["entity"]["judgements"][0]["kind"], "split");
+    // An unknown mention is a named 404.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/entities/{iraj}/split"),
+            Some(json!({
+                "label": "دیگری",
+                "kind": "character",
+                "mention_ids": [9999],
+                "decided_by": "منوچهر"
+            })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_mention")
+    );
+
+    // Unmerge narrows the filter again; twice is a conflict, and an
+    // unknown link is a named 404.
+    let (status, _) = fx
+        .call(
+            "POST",
+            &format!("/api/entities/{iraj}/unmerge"),
+            Some(json!({ "link_id": entity_link, "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = fx
+        .call("GET", &format!("/api/search?q={query}&entity={iraj}"), None)
+        .await;
+    assert_eq!(body["hits"].as_array().unwrap().len(), 1, "{body}");
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/entities/{iraj}/unmerge"),
+            Some(json!({ "link_id": entity_link, "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::CONFLICT, "entity_conflict")
+    );
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/entities/{iraj}/unmerge"),
+            Some(json!({
+                "link_id": "00000000-0000-0000-0000-000000000099",
+                "decided_by": "منوچهر"
+            })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_entity_link")
+    );
+
+    // Motifs merge, filter together, split and unmerge the same way.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/motifs/{shadow}/merge"),
+            Some(json!({ "other_motif_id": frame, "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let motif_link = body["link"]["id"].as_str().unwrap().to_string();
+    let (_, body) = fx
+        .call(
+            "GET",
+            &format!("/api/search?q={query}&motif={shadow}"),
+            None,
+        )
+        .await;
+    assert_eq!(body["hits"].as_array().unwrap().len(), 2, "{body}");
+    let (_, body) = fx.call("GET", "/api/motifs", None).await;
+    let shadow_row = body["motifs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == shadow)
+        .unwrap();
+    assert_eq!(shadow_row["merged_with"], json!([frame]));
+    let (status, body) = fx.call("GET", &format!("/api/motifs/{shadow}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["motif"]["occurrences"].as_array().unwrap().len(), 1);
+    assert_eq!(body["motif"]["links"][0]["other_label"], "قاب خالی");
+    // Splitting the only occurrence away is refused.
+    let occurrence_id = body["motif"]["occurrences"][0]["id"].as_i64().unwrap();
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/motifs/{shadow}/split"),
+            Some(json!({
+                "label": "سایهٔ دیگر",
+                "occurrence_ids": [occurrence_id],
+                "decided_by": "منوچهر"
+            })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::CONFLICT, "motif_conflict")
+    );
+    let (status, _) = fx
+        .call(
+            "POST",
+            &format!("/api/motifs/{shadow}/unmerge"),
+            Some(json!({ "link_id": motif_link, "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = fx
+        .call(
+            "GET",
+            &format!("/api/search?q={query}&motif={shadow}"),
+            None,
+        )
+        .await;
+    assert_eq!(body["hits"].as_array().unwrap().len(), 1, "{body}");
+    let (status, body) = fx
+        .call(
+            "GET",
+            "/api/motifs/00000000-0000-0000-0000-000000000099",
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_motif")
+    );
+}

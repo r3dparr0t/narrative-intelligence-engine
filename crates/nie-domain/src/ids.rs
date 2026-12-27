@@ -79,6 +79,14 @@ id_type!(
     /// Stable identity of an accepted relation (DEC-023).
     RelationId
 );
+id_type!(
+    /// Identity of one entity merge/split link (DEC-029). Superseded links keep theirs.
+    EntityLinkId
+);
+id_type!(
+    /// Identity of one motif merge/split link (DEC-029). Superseded links keep theirs.
+    MotifLinkId
+);
 
 /// Identity of one stored parsed block. Blocks are identified by the parse that
 /// produced them: re-parsing a revision creates new blocks with new ids, and a
@@ -225,6 +233,54 @@ impl MotifCandidateId {
 }
 
 impl fmt::Display for MotifCandidateId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Identity of one stored entity mention (DEC-029): the evidence row a
+/// split selection names. Storage owns the numbering, like
+/// [`EntityCandidateId`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MentionId(i64);
+
+impl MentionId {
+    /// Wrap a stored mention number; mention numbers start at 1.
+    pub fn from_stored(number: i64) -> Option<Self> {
+        (number >= 1).then_some(Self(number))
+    }
+
+    /// The stored mention number.
+    pub fn as_stored(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for MentionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Identity of one stored motif occurrence (DEC-029): the evidence row
+/// a split selection names. Storage owns the numbering, like
+/// [`MotifCandidateId`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct OccurrenceId(i64);
+
+impl OccurrenceId {
+    /// Wrap a stored occurrence number; occurrence numbers start at 1.
+    pub fn from_stored(number: i64) -> Option<Self> {
+        (number >= 1).then_some(Self(number))
+    }
+
+    /// The stored occurrence number.
+    pub fn as_stored(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for OccurrenceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
     }

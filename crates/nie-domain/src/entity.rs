@@ -7,7 +7,8 @@
 //! stays rejected and does not resurface.
 
 use crate::{
-    EntityCandidateId, EntityId, JudgementId, RelationCandidateId, RelationId, ReviewState,
+    EntityCandidateId, EntityId, EntityLinkId, JudgementId, RelationCandidateId, RelationId,
+    ReviewState,
 };
 
 /// Why an entity or relation record could not be built.
@@ -22,6 +23,9 @@ pub enum EntityError {
     /// A judgement needs a named human; an anonymous decision is not a judgement.
     #[error("a judgement must name who decided")]
     AnonymousJudgement,
+    /// A link needs two different records.
+    #[error("a link needs two different records")]
+    SameRecord,
 }
 
 /// The registered entity kinds (DATA_MODEL §2.4). The set may grow by
@@ -104,6 +108,10 @@ pub enum ProposalSource {
     Model,
     /// A phrase recurred across documents (motif candidates, DEC-024).
     Recurrence,
+    /// A split created the candidate already accepted (DEC-029): the
+    /// author named the new record while moving evidence onto it, so
+    /// later extraction absorbs into it instead of re-proposing it.
+    Split,
 }
 
 impl ProposalSource {
@@ -114,6 +122,7 @@ impl ProposalSource {
             ProposalSource::Frontmatter => "frontmatter",
             ProposalSource::Model => "model",
             ProposalSource::Recurrence => "recurrence",
+            ProposalSource::Split => "split",
         }
     }
 
@@ -124,6 +133,7 @@ impl ProposalSource {
             "frontmatter" => Some(ProposalSource::Frontmatter),
             "model" => Some(ProposalSource::Model),
             "recurrence" => Some(ProposalSource::Recurrence),
+            "split" => Some(ProposalSource::Split),
             _ => None,
         }
     }
@@ -420,6 +430,221 @@ impl RelationCandidateJudgement {
     /// The judgement this one superseded, when the decision changed.
     pub fn supersedes(&self) -> Option<JudgementId> {
         self.supersedes
+    }
+    /// When it was decided (Unix ms).
+    pub fn created_at_ms(&self) -> i64 {
+        self.created_at_ms
+    }
+}
+
+/// What kind of entity link joins two accepted entities (DEC-029),
+/// mirroring story links (DEC-006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EntityLinkKind {
+    /// The two entities are one thing under two names or kinds. Both
+    /// ids, labels, kinds and evidence survive; reading (search
+    /// filtering, DEC-027) treats the merged group as one.
+    Merge,
+    /// `entity_b` split off `entity_a`, which kept the original
+    /// identity; selected mentions moved to the fresh record.
+    Split,
+}
+
+impl EntityLinkKind {
+    /// Stable text for persistence.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EntityLinkKind::Merge => "merge",
+            EntityLinkKind::Split => "split",
+        }
+    }
+
+    /// Inverse of [`EntityLinkKind::as_str`].
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "merge" => Some(EntityLinkKind::Merge),
+            "split" => Some(EntityLinkKind::Split),
+            _ => None,
+        }
+    }
+}
+
+/// A merge or split link between two accepted entities, created by one
+/// judgement. Unmerging supersedes the link; it never rewrites
+/// mentions or evidence (DEC-029).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityLink {
+    id: EntityLinkId,
+    entity_a: EntityId,
+    entity_b: EntityId,
+    kind: EntityLinkKind,
+    judgement_id: JudgementId,
+    superseded_by_judgement: Option<JudgementId>,
+    created_at_ms: i64,
+}
+
+impl EntityLink {
+    /// A current link created by `judgement_id`.
+    pub fn new(
+        id: EntityLinkId,
+        entity_a: EntityId,
+        entity_b: EntityId,
+        kind: EntityLinkKind,
+        judgement_id: JudgementId,
+        now_ms: i64,
+    ) -> Result<Self, EntityError> {
+        if entity_a == entity_b {
+            return Err(EntityError::SameRecord);
+        }
+        Ok(Self {
+            id,
+            entity_a,
+            entity_b,
+            kind,
+            judgement_id,
+            superseded_by_judgement: None,
+            created_at_ms: now_ms,
+        })
+    }
+
+    /// Rebuild a stored link.
+    pub fn from_stored(
+        id: EntityLinkId,
+        entity_a: EntityId,
+        entity_b: EntityId,
+        kind: EntityLinkKind,
+        judgement_id: JudgementId,
+        superseded_by_judgement: Option<JudgementId>,
+        created_at_ms: i64,
+    ) -> Self {
+        Self {
+            id,
+            entity_a,
+            entity_b,
+            kind,
+            judgement_id,
+            superseded_by_judgement,
+            created_at_ms,
+        }
+    }
+
+    /// The link's identity.
+    pub fn id(&self) -> EntityLinkId {
+        self.id
+    }
+    /// First entity (for a split: the branch that kept the original identity).
+    pub fn entity_a(&self) -> EntityId {
+        self.entity_a
+    }
+    /// Second entity (for a split: the fresh identity).
+    pub fn entity_b(&self) -> EntityId {
+        self.entity_b
+    }
+    /// Merge or split.
+    pub fn kind(&self) -> EntityLinkKind {
+        self.kind
+    }
+    /// The judgement that created it.
+    pub fn judgement_id(&self) -> JudgementId {
+        self.judgement_id
+    }
+    /// The judgement that superseded it (an unmerge), when there is one.
+    pub fn superseded_by_judgement(&self) -> Option<JudgementId> {
+        self.superseded_by_judgement
+    }
+    /// Whether a later judgement superseded this link.
+    pub fn is_superseded(&self) -> bool {
+        self.superseded_by_judgement.is_some()
+    }
+    /// When it was created (Unix ms).
+    pub fn created_at_ms(&self) -> i64 {
+        self.created_at_ms
+    }
+}
+
+/// What kind of entity decision a merge/split judgement records
+/// (DEC-029).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EntityJudgementKind {
+    /// Two entities were merged (linked).
+    Merge,
+    /// A merge link was superseded.
+    Unmerge,
+    /// Selected mentions moved onto a fresh entity.
+    Split,
+}
+
+impl EntityJudgementKind {
+    /// Stable text for persistence.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EntityJudgementKind::Merge => "merge",
+            EntityJudgementKind::Unmerge => "unmerge",
+            EntityJudgementKind::Split => "split",
+        }
+    }
+
+    /// Inverse of [`EntityJudgementKind::as_str`].
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "merge" => Some(EntityJudgementKind::Merge),
+            "unmerge" => Some(EntityJudgementKind::Unmerge),
+            "split" => Some(EntityJudgementKind::Split),
+            _ => None,
+        }
+    }
+}
+
+/// One recorded human merge/unmerge/split decision about accepted
+/// entities (DEC-029): who decided, when, and why. Beside
+/// [`EntityCandidateJudgement`] in shape; candidate acceptance stays
+/// that record's job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityJudgement {
+    id: JudgementId,
+    kind: EntityJudgementKind,
+    decided_by: String,
+    reason: Option<String>,
+    created_at_ms: i64,
+}
+
+impl EntityJudgement {
+    /// Record a decision. The human must be named.
+    pub fn new(
+        id: JudgementId,
+        kind: EntityJudgementKind,
+        decided_by: impl Into<String>,
+        reason: Option<String>,
+        now_ms: i64,
+    ) -> Result<Self, EntityError> {
+        let decided_by = decided_by.into();
+        if decided_by.trim().is_empty() {
+            return Err(EntityError::AnonymousJudgement);
+        }
+        Ok(Self {
+            id,
+            kind,
+            decided_by,
+            reason,
+            created_at_ms: now_ms,
+        })
+    }
+
+    /// The judgement's identity.
+    pub fn id(&self) -> JudgementId {
+        self.id
+    }
+    /// What was decided.
+    pub fn kind(&self) -> EntityJudgementKind {
+        self.kind
+    }
+    /// Who decided.
+    pub fn decided_by(&self) -> &str {
+        &self.decided_by
+    }
+    /// Why, when the human said.
+    pub fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
     }
     /// When it was decided (Unix ms).
     pub fn created_at_ms(&self) -> i64 {

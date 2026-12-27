@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
 use nie_domain::{
-    BlockId, BlockTreeError, DocumentId, EntityCandidateId, EntityId, HypothesisId,
-    MembershipCandidateId, MembershipId, MotifCandidateId, MotifId, RelationCandidateId,
-    RevisionId, SourceRootId, StoryId, StoryLinkId,
+    BlockId, BlockTreeError, DocumentId, EntityCandidateId, EntityId, EntityLinkId, HypothesisId,
+    MembershipCandidateId, MembershipId, MentionId, MotifCandidateId, MotifId, MotifLinkId,
+    OccurrenceId, RelationCandidateId, RevisionId, SourceRootId, StoryId, StoryLinkId,
 };
 
 use crate::blob::BlobError;
@@ -117,6 +117,18 @@ pub enum StoreError {
     /// An accepted motif is not in the store.
     #[error("motif {0} is not in the store")]
     UnknownMotif(MotifId),
+    /// An entity merge/split link is not in the store (DEC-029).
+    #[error("entity link {0} is not in the store")]
+    UnknownEntityLink(EntityLinkId),
+    /// An entity mention is not in the store (DEC-029).
+    #[error("entity mention {0} is not in the store")]
+    UnknownMention(MentionId),
+    /// A motif merge/split link is not in the store (DEC-029).
+    #[error("motif link {0} is not in the store")]
+    UnknownMotifLink(MotifLinkId),
+    /// A motif occurrence is not in the store (DEC-029).
+    #[error("motif occurrence {0} is not in the store")]
+    UnknownOccurrence(OccurrenceId),
     /// A motif candidate is not in the store.
     #[error("motif candidate {0} is not in the store")]
     UnknownMotifCandidate(MotifCandidateId),

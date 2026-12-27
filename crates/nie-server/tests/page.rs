@@ -519,3 +519,50 @@ fn the_stories_card_has_the_merge_split_workflow() {
         "story controls are not lockable during a job"
     );
 }
+
+#[test]
+fn the_entities_card_has_the_merge_split_workflow() {
+    // DEC-029: accepted entities and motifs expand in place with
+    // their mentions/occurrences, merge/unmerge, split and decision
+    // history, all through the API with plain confirmations.
+    for endpoint in [
+        "/api/entities/",
+        "/api/motifs/",
+        "/merge",
+        "/unmerge",
+        "/split",
+    ] {
+        assert!(PAGE.contains(endpoint), "the page never calls {endpoint}");
+    }
+    for key in [
+        "entity_details",
+        "entity_merge_confirm",
+        "entity_unmerge_confirm",
+        "entity_split_confirm",
+        "entity_split_hint",
+        "entity_history",
+        "entity_judgement_merge",
+        "entity_judgement_unmerge",
+        "entity_judgement_split",
+        "motif_details",
+        "motif_merge_confirm",
+        "motif_unmerge_confirm",
+        "motif_split_confirm",
+        "motif_split_hint",
+        "motif_history",
+        "motif_judgement_merge",
+        "motif_judgement_unmerge",
+        "motif_judgement_split",
+        "entity_merged_with",
+        "motif_merged_with",
+        "error_unknown_entity_link",
+        "error_unknown_motif_link",
+        "error_unknown_mention",
+        "error_unknown_occurrence",
+    ] {
+        assert!(PAGE.contains(&format!("\"{key}\"")), "no catalog key {key}");
+    }
+    for word in ["هیچ چیزی حذف نمی‌شود", "یکی شوند", "جدا شد"] {
+        assert!(PAGE.contains(word), "no Persian merge/split wording {word}");
+    }
+}

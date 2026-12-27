@@ -65,7 +65,13 @@ fn a_v1_database_upgrades_in_place_and_story_tables_work() {
     {
         let conn = rusqlite::Connection::open(data.join(DATABASE_FILE)).unwrap();
         conn.execute_batch(
-            "DROP TABLE embedding_chunk;
+            "DROP TABLE motif_occurrence_assignment;
+             DROP TABLE motif_link;
+             DROP TABLE motif_judgement;
+             DROP TABLE entity_mention_assignment;
+             DROP TABLE entity_link;
+             DROP TABLE entity_judgement;
+             DROP TABLE embedding_chunk;
              DROP TABLE motif_candidate_judgement;
              DROP TABLE motif_occurrence;
              DROP TABLE motif_candidate;
@@ -93,7 +99,7 @@ fn a_v1_database_upgrades_in_place_and_story_tables_work() {
     // Reopening migrates to the current schema without losing the document or its bytes.
     let mut store = Store::open(&data, &[]).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 8);
+    assert_eq!(SCHEMA_VERSION, 9);
     let docs = store.documents(root).unwrap();
     assert_eq!(docs.len(), 1);
     assert_eq!(store.raw_bytes(rev).unwrap().bytes(), bytes);
@@ -201,6 +207,12 @@ fn a_v7_database_upgrades_in_place_and_judgements_survive_the_rebuild() {
         let conn = rusqlite::Connection::open(data.join(DATABASE_FILE)).unwrap();
         conn.execute_batch(
             "PRAGMA foreign_keys = OFF;
+             DROP TABLE motif_occurrence_assignment;
+             DROP TABLE motif_link;
+             DROP TABLE motif_judgement;
+             DROP TABLE entity_mention_assignment;
+             DROP TABLE entity_link;
+             DROP TABLE entity_judgement;
              CREATE TABLE story_judgement_v7 (
                  judgement_id  TEXT PRIMARY KEY,
                  kind          TEXT NOT NULL CHECK (kind IN
@@ -221,7 +233,7 @@ fn a_v7_database_upgrades_in_place_and_judgements_survive_the_rebuild() {
     }
 
     let mut store = Store::open(&data, &[]).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 8);
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let judgements = store.story_judgements().unwrap();
     assert_eq!(judgements.len(), 1);
     assert_eq!(judgements[0].decided_by(), "منوچهر");

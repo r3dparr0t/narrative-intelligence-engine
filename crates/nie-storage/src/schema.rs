@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::StoreError;
 
 /// The schema version this build writes and understands (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// Version 1. Strict tables, foreign keys on, one live document per path, one revision per
 /// (document, hash). Blobs live outside the database, named by `content_hash`.
@@ -363,8 +363,9 @@ CREATE INDEX relation_candidate_judgement_candidate
 
 /// Bring the database to [`SCHEMA_VERSION`]. A database from a newer build is refused, and
 /// each migration runs in one transaction together with the version bump. Existing
-/// databases upgrade in place; migrations add tables and, once (v8), widen a
-/// CHECK by rebuilding its table with every row copied — never rewriting stored facts.
+/// databases upgrade in place; migrations add tables and widen CHECKs
+/// (v8, v9) by rebuilding the table with every row copied — never
+/// rewriting stored facts.
 pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
     let found: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if found > SCHEMA_VERSION {
@@ -420,28 +421,40 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
         // rebuilt and every row copied; foreign keys are off for the
         // rebuild and checked before they go back on. No judgement is
         // rewritten or lost — only the set of kinds it may name grows.
-        connection.pragma_update(None, "foreign_keys", false)?;
-        let rebuilt = (|| -> Result<(), StoreError> {
-            let transaction = connection.unchecked_transaction()?;
-            transaction.execute_batch(V8)?;
-            transaction.execute_batch("PRAGMA user_version = 8;")?;
-            transaction.commit()?;
-            let violations: i64 = connection.query_row(
-                "SELECT COUNT(*) FROM pragma_foreign_key_check",
-                [],
-                |row| row.get(0),
-            )?;
-            if violations > 0 {
-                return Err(StoreError::CorruptRow(format!(
-                    "schema v8 rebuild left {violations} foreign-key violations"
-                )));
-            }
-            Ok(())
-        })();
-        connection.pragma_update(None, "foreign_keys", true)?;
-        rebuilt?;
+        rebuild(connection, V8, 8)?;
+    }
+    if found < 9 {
+        // Entity/motif merge/split (DEC-029): link, judgement and
+        // evidence-assignment tables, plus the entity candidate
+        // source CHECK widened for split-created candidates, rebuilt
+        // with every row copied like v8.
+        rebuild(connection, V9, 9)?;
     }
     Ok(())
+}
+
+/// Apply one migration that rebuilds a table: foreign keys off for
+/// the rebuild, checked before they go back on.
+fn rebuild(connection: &Connection, sql: &str, version: i64) -> Result<(), StoreError> {
+    connection.pragma_update(None, "foreign_keys", false)?;
+    let rebuilt = (|| -> Result<(), StoreError> {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(sql)?;
+        transaction.execute_batch(&format!("PRAGMA user_version = {version};"))?;
+        transaction.commit()?;
+        let violations: i64 =
+            connection.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })?;
+        if violations > 0 {
+            return Err(StoreError::CorruptRow(format!(
+                "schema v{version} rebuild left {violations} foreign-key violations"
+            )));
+        }
+        Ok(())
+    })();
+    connection.pragma_update(None, "foreign_keys", true)?;
+    rebuilt
 }
 
 /// Version 6. Motif candidates (DEC-024, DATA_MODEL §6): recurrence
@@ -573,4 +586,109 @@ INSERT INTO story_judgement_v8
     FROM story_judgement;
 DROP TABLE story_judgement;
 ALTER TABLE story_judgement_v8 RENAME TO story_judgement;
+";
+
+/// Version 9. Entity and motif merge/split (DEC-029): merge links two
+/// accepted records without destroying either (the story pattern,
+/// DEC-006/DEC-018); split moves selected evidence onto a fresh
+/// accepted record. Evidence rows are never rewritten or deleted: a
+/// split records an assignment row naming the mention/occurrence, its
+/// new owner and the judgement, superseding any earlier assignment —
+/// the mention keeps its candidate, span and provenance, and its
+/// current owner is the latest non-superseded assignment, else its
+/// candidate's accepted record. The split also creates (or adopts)
+/// an accepted candidate for the new label, source `split`, so later
+/// extraction absorbs into the new record under the existing
+/// resurface rules instead of re-proposing it; the entity candidate
+/// table is rebuilt with that source in its CHECK, every row copied.
+const V9: &str = "
+CREATE TABLE entity_candidate_v9 (
+    candidate_id    INTEGER PRIMARY KEY,
+    name            TEXT NOT NULL,
+    normalized_name TEXT NOT NULL,
+    kind            TEXT NOT NULL CHECK (kind IN
+                        ('character', 'person', 'place', 'organization', 'object',
+                         'event', 'concept', 'motif', 'document-world', 'unknown')),
+    source          TEXT NOT NULL CHECK (source IN
+                        ('wikilink', 'frontmatter', 'model', 'split')),
+    model_name      TEXT,
+    review_state    TEXT NOT NULL CHECK (review_state IN
+                        ('unreviewed', 'accepted', 'rejected', 'needs_more_evidence')),
+    entity_id       TEXT REFERENCES entity (entity_id),
+    created_at      INTEGER NOT NULL,
+    UNIQUE (normalized_name, kind),
+    CHECK ((review_state = 'accepted') = (entity_id IS NOT NULL))
+) STRICT;
+INSERT INTO entity_candidate_v9
+    (candidate_id, name, normalized_name, kind, source, model_name,
+     review_state, entity_id, created_at)
+    SELECT candidate_id, name, normalized_name, kind, source, model_name,
+           review_state, entity_id, created_at
+    FROM entity_candidate;
+DROP TABLE entity_candidate;
+ALTER TABLE entity_candidate_v9 RENAME TO entity_candidate;
+CREATE INDEX entity_candidate_state ON entity_candidate (review_state, candidate_id);
+CREATE INDEX entity_candidate_name ON entity_candidate (normalized_name);
+
+CREATE TABLE entity_judgement (
+    judgement_id TEXT PRIMARY KEY,
+    kind         TEXT NOT NULL CHECK (kind IN ('merge', 'unmerge', 'split')),
+    decided_by   TEXT NOT NULL,
+    reason       TEXT,
+    created_at   INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE entity_link (
+    link_id                 TEXT PRIMARY KEY,
+    entity_a                TEXT NOT NULL REFERENCES entity (entity_id),
+    entity_b                TEXT NOT NULL REFERENCES entity (entity_id),
+    kind                    TEXT NOT NULL CHECK (kind IN ('merge', 'split')),
+    judgement_id            TEXT NOT NULL REFERENCES entity_judgement (judgement_id),
+    superseded_by_judgement TEXT REFERENCES entity_judgement (judgement_id),
+    created_at              INTEGER NOT NULL,
+    CHECK (entity_a != entity_b)
+) STRICT;
+CREATE INDEX entity_link_entities ON entity_link (entity_a, entity_b);
+
+CREATE TABLE entity_mention_assignment (
+    assignment_id           INTEGER PRIMARY KEY,
+    mention_id              INTEGER NOT NULL REFERENCES entity_mention (mention_id),
+    entity_id               TEXT NOT NULL REFERENCES entity (entity_id),
+    judgement_id            TEXT NOT NULL REFERENCES entity_judgement (judgement_id),
+    superseded_by_judgement TEXT REFERENCES entity_judgement (judgement_id),
+    created_at              INTEGER NOT NULL
+) STRICT;
+CREATE INDEX entity_mention_assignment_mention
+    ON entity_mention_assignment (mention_id, assignment_id);
+
+CREATE TABLE motif_judgement (
+    judgement_id TEXT PRIMARY KEY,
+    kind         TEXT NOT NULL CHECK (kind IN ('merge', 'unmerge', 'split')),
+    decided_by   TEXT NOT NULL,
+    reason       TEXT,
+    created_at   INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE motif_link (
+    link_id                 TEXT PRIMARY KEY,
+    motif_a                 TEXT NOT NULL REFERENCES motif (motif_id),
+    motif_b                 TEXT NOT NULL REFERENCES motif (motif_id),
+    kind                    TEXT NOT NULL CHECK (kind IN ('merge', 'split')),
+    judgement_id            TEXT NOT NULL REFERENCES motif_judgement (judgement_id),
+    superseded_by_judgement TEXT REFERENCES motif_judgement (judgement_id),
+    created_at              INTEGER NOT NULL,
+    CHECK (motif_a != motif_b)
+) STRICT;
+CREATE INDEX motif_link_motifs ON motif_link (motif_a, motif_b);
+
+CREATE TABLE motif_occurrence_assignment (
+    assignment_id           INTEGER PRIMARY KEY,
+    occurrence_id           INTEGER NOT NULL REFERENCES motif_occurrence (occurrence_id),
+    motif_id                TEXT NOT NULL REFERENCES motif (motif_id),
+    judgement_id            TEXT NOT NULL REFERENCES motif_judgement (judgement_id),
+    superseded_by_judgement TEXT REFERENCES motif_judgement (judgement_id),
+    created_at              INTEGER NOT NULL
+) STRICT;
+CREATE INDEX motif_occurrence_assignment_occurrence
+    ON motif_occurrence_assignment (occurrence_id, assignment_id);
 ";

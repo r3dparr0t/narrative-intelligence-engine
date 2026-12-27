@@ -14,7 +14,8 @@
 
 use nie_domain::{
     BlockId, CandidateDecision, DocumentId, Entity, EntityCandidateId, EntityCandidateJudgement,
-    EntityId, EntityKind, JudgementId, ProposalSource, Relation, RelationCandidateId,
+    EntityId, EntityJudgement, EntityJudgementKind, EntityKind, EntityLink, EntityLinkId,
+    EntityLinkKind, JudgementId, MentionId, ProposalSource, Relation, RelationCandidateId,
     RelationCandidateJudgement, RelationId, ReviewState, RevisionId, VaultPath,
 };
 use rusqlite::{params, OptionalExtension, Transaction};
@@ -33,6 +34,10 @@ fn invalid(message: String) -> StoreError {
 /// into that revision, and the exact decoded text of the span.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MentionRecord {
+    /// The stored evidence row's identity (a mention, occurrence or
+    /// relation-evidence number, by table): what a split selection
+    /// names (DEC-029).
+    pub id: i64,
     /// The document the evidence is in.
     pub document_id: DocumentId,
     /// The document's last known path.
@@ -193,7 +198,9 @@ pub struct EntityRecord {
     pub entity: Entity,
     /// Identity key.
     pub normalized_name: String,
-    /// Evidence mentions recorded for it (through its candidate).
+    /// Evidence mentions currently owned by it: through its candidate,
+    /// minus mentions a split moved away, plus mentions a split moved
+    /// onto it (DEC-029).
     pub mention_count: usize,
     /// When it was accepted (Unix ms).
     pub created_at_ms: i64,
@@ -245,6 +252,65 @@ fn relation_from(text: &str) -> Result<RelationId, StoreError> {
     Uuid::parse_str(text)
         .map(RelationId::from_uuid)
         .map_err(|_| corrupt(format!("`{text}` is not a relation id")))
+}
+
+fn entity_link_text(id: EntityLinkId) -> String {
+    id.as_uuid().to_string()
+}
+
+fn entity_link_from(text: &str) -> Result<EntityLinkId, StoreError> {
+    Uuid::parse_str(text)
+        .map(EntityLinkId::from_uuid)
+        .map_err(|_| corrupt(format!("`{text}` is not an entity link id")))
+}
+
+fn require_entity(tx: &Transaction<'_>, entity: EntityId) -> Result<(), StoreError> {
+    let found: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM entity WHERE entity_id = ?1",
+            [entity_text(entity)],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match found {
+        Some(_) => Ok(()),
+        None => Err(StoreError::UnknownEntity(entity)),
+    }
+}
+
+fn insert_entity_judgement(
+    tx: &Transaction<'_>,
+    judgement: &EntityJudgement,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO entity_judgement (judgement_id, kind, decided_by, reason, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            judgement_text(judgement.id()),
+            judgement.kind().as_str(),
+            judgement.decided_by(),
+            judgement.reason(),
+            judgement.created_at_ms(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_entity_link(tx: &Transaction<'_>, link: &EntityLink) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO entity_link
+             (link_id, entity_a, entity_b, kind, judgement_id, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            entity_link_text(link.id()),
+            entity_text(link.entity_a()),
+            entity_text(link.entity_b()),
+            link.kind().as_str(),
+            judgement_text(link.judgement_id()),
+            link.created_at_ms(),
+        ],
+    )?;
+    Ok(())
 }
 
 fn kind_from(text: &str) -> Result<EntityKind, StoreError> {
@@ -478,31 +544,45 @@ impl Store {
     ) -> Result<Vec<MentionRecord>, StoreError> {
         // `table` is one of two literals from this module, never user input.
         let sql = format!(
-            "SELECT m.document_id, d.current_path, m.revision_id, m.block_id,
+            "SELECT m.rowid, m.document_id, d.current_path, m.revision_id, m.block_id,
                     m.raw_start, m.raw_end, m.surface_form, m.evidence_text,
                     m.source, m.created_at
              FROM {table} m JOIN document d ON d.document_id = m.document_id
              WHERE m.candidate_id = ?1 ORDER BY m.created_at, m.rowid"
         );
-        let mut statement = self.connection.prepare(&sql)?;
-        let rows = statement.query_map([candidate_id], |row| {
+        self.mentions_query(&sql, [candidate_id])
+    }
+
+    /// Evidence rows for one query whose columns are the mention
+    /// columns, oldest first. `sql` is a literal from this crate,
+    /// never user input.
+    pub(crate) fn mentions_query(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<MentionRecord>, StoreError> {
+        let mut statement = self.connection.prepare(sql)?;
+        let rows = statement.query_map(params, |row| {
             Ok((
-                row.get::<_, String>(0)?,
+                row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, Option<i64>>(3)?,
-                row.get::<_, i64>(4)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<i64>>(4)?,
                 row.get::<_, i64>(5)?,
-                row.get::<_, String>(6)?,
+                row.get::<_, i64>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, String>(8)?,
-                row.get::<_, i64>(9)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, i64>(10)?,
             ))
         })?;
         let mut mentions = Vec::new();
         for row in rows {
-            let (document, path, revision, block, start, end, surface, evidence, source, at) = row?;
+            let (id, document, path, revision, block, start, end, surface, evidence, source, at) =
+                row?;
             mentions.push(MentionRecord {
+                id,
                 document_id: doc_from(&document)?,
                 document_path: path_from(&path)?,
                 revision_id: rev_from(&revision)?,
@@ -710,7 +790,10 @@ impl Store {
                     e.created_at,
                     (SELECT COUNT(*) FROM entity_mention m
                      JOIN entity_candidate c ON c.candidate_id = m.candidate_id
-                     WHERE c.entity_id = e.entity_id)
+                     LEFT JOIN entity_mention_assignment a
+                       ON a.mention_id = m.mention_id
+                      AND a.superseded_by_judgement IS NULL
+                     WHERE COALESCE(a.entity_id, c.entity_id) = e.entity_id)
              FROM entity e ORDER BY e.canonical_label, e.entity_id",
         )?;
         let rows = statement.query_map([], |row| {
@@ -744,9 +827,12 @@ impl Store {
     pub fn entity_presence(&self) -> Result<Vec<EntityPresenceRecord>, StoreError> {
         let mut statement = self.connection.prepare(
             "SELECT e.entity_id, e.canonical_label, e.kind, m.document_id, COUNT(*)
-             FROM entity e
-             JOIN entity_candidate c ON c.entity_id = e.entity_id
-             JOIN entity_mention m ON m.candidate_id = c.candidate_id
+             FROM entity_mention m
+             JOIN entity_candidate c ON c.candidate_id = m.candidate_id
+             LEFT JOIN entity_mention_assignment a
+               ON a.mention_id = m.mention_id
+              AND a.superseded_by_judgement IS NULL
+             JOIN entity e ON e.entity_id = COALESCE(a.entity_id, c.entity_id)
              JOIN document d ON d.document_id = m.document_id
                   AND d.active_revision_id = m.revision_id
                   AND d.state = 'live'
@@ -1098,5 +1184,407 @@ impl Store {
         )?;
         tx.commit()?;
         Ok((judgement, relation))
+    }
+    /// Mentions currently owned by an accepted entity (DEC-029):
+    /// proposed under its candidate, minus mentions a split moved
+    /// away, plus mentions a split moved onto it. Oldest first.
+    pub fn entity_mentions(&self, entity: EntityId) -> Result<Vec<MentionRecord>, StoreError> {
+        self.mentions_query(
+            "SELECT m.rowid, m.document_id, d.current_path, m.revision_id, m.block_id,
+                    m.raw_start, m.raw_end, m.surface_form, m.evidence_text,
+                    m.source, m.created_at
+             FROM entity_mention m
+             JOIN entity_candidate c ON c.candidate_id = m.candidate_id
+             JOIN document d ON d.document_id = m.document_id
+             LEFT JOIN entity_mention_assignment a
+               ON a.mention_id = m.mention_id
+              AND a.superseded_by_judgement IS NULL
+             WHERE COALESCE(a.entity_id, c.entity_id) = ?1
+             ORDER BY m.created_at, m.rowid",
+            [entity_text(entity)],
+        )
+    }
+
+    /// Entity merge/split links; superseded ones only when asked
+    /// (history), oldest first.
+    pub fn entity_links(&self, include_superseded: bool) -> Result<Vec<EntityLink>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT link_id, entity_a, entity_b, kind, judgement_id,
+                    superseded_by_judgement, created_at
+             FROM entity_link
+             WHERE (?1 OR superseded_by_judgement IS NULL)
+             ORDER BY created_at, rowid",
+        )?;
+        let rows = statement.query_map([include_superseded], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, i64>(6)?,
+            ))
+        })?;
+        let mut links = Vec::new();
+        for row in rows {
+            let (id, a, b, kind, judgement, superseded, at) = row?;
+            links.push(EntityLink::from_stored(
+                entity_link_from(&id)?,
+                entity_from(&a)?,
+                entity_from(&b)?,
+                EntityLinkKind::parse(&kind)
+                    .ok_or_else(|| corrupt(format!("unknown entity link kind `{kind}`")))?,
+                judgement_from(&judgement)?,
+                superseded.as_deref().map(judgement_from).transpose()?,
+                at,
+            ));
+        }
+        Ok(links)
+    }
+
+    /// Every entity merge/unmerge/split judgement, oldest first.
+    pub fn entity_judgements(&self) -> Result<Vec<EntityJudgement>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT judgement_id, kind, decided_by, reason, created_at
+             FROM entity_judgement ORDER BY created_at, rowid",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        let mut judgements = Vec::new();
+        for row in rows {
+            let (id, kind, decided_by, reason, at) = row?;
+            judgements.push(
+                EntityJudgement::new(
+                    judgement_from(&id)?,
+                    EntityJudgementKind::parse(&kind).ok_or_else(|| {
+                        corrupt(format!("unknown entity judgement kind `{kind}`"))
+                    })?,
+                    decided_by,
+                    reason,
+                    at,
+                )
+                .map_err(|e| corrupt(format!("stored judgement is invalid: {e}")))?,
+            );
+        }
+        Ok(judgements)
+    }
+
+    /// Merge two accepted entities: both ids, labels, kinds and
+    /// evidence preserved, one link created (DEC-029, the story
+    /// pattern). Kinds need not match — the same person accepted as
+    /// character and as person is the motivating case. A pair already
+    /// merged (in either order) is refused.
+    pub fn merge_entities(
+        &mut self,
+        link: &EntityLink,
+        judgement: &EntityJudgement,
+    ) -> Result<(), StoreError> {
+        let tx = self.connection.transaction()?;
+        require_entity(&tx, link.entity_a())?;
+        require_entity(&tx, link.entity_b())?;
+        let already: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM entity_link
+                 WHERE kind = 'merge' AND superseded_by_judgement IS NULL
+                   AND ((entity_a = ?1 AND entity_b = ?2)
+                        OR (entity_a = ?2 AND entity_b = ?1))",
+                params![entity_text(link.entity_a()), entity_text(link.entity_b())],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if already.is_some() {
+            return Err(invalid("these entities are already merged".to_string()));
+        }
+        insert_entity_judgement(&tx, judgement)?;
+        insert_entity_link(&tx, link)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Unmerge: supersede the merge link by a new judgement. Mentions
+    /// and evidence are not touched. A split link cannot be unmerged.
+    pub fn unmerge_entity(
+        &mut self,
+        link: EntityLinkId,
+        judgement: &EntityJudgement,
+    ) -> Result<(), StoreError> {
+        let tx = self.connection.transaction()?;
+        let current: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT kind, superseded_by_judgement FROM entity_link WHERE link_id = ?1",
+                [entity_link_text(link)],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match current {
+            None => return Err(StoreError::UnknownEntityLink(link)),
+            Some((kind, _)) if kind != "merge" => {
+                return Err(invalid("only a merge link can be unmerged".to_string()));
+            }
+            Some((_, Some(_))) => {
+                return Err(invalid("this link is already superseded".to_string()));
+            }
+            Some(_) => {}
+        }
+        insert_entity_judgement(&tx, judgement)?;
+        tx.execute(
+            "UPDATE entity_link SET superseded_by_judgement = ?2 WHERE link_id = ?1",
+            params![entity_link_text(link), judgement_text(judgement.id())],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Split selected mentions of an accepted entity onto a fresh
+    /// accepted entity (DEC-029), one transaction, nothing deleted.
+    /// The mention rows keep their candidate, span and provenance; an
+    /// assignment row per moved mention records the new owner under
+    /// the split judgement, superseding any earlier assignment. The
+    /// new label gets an accepted candidate (source `split`, or a
+    /// pending candidate of that name and kind adopted) with its own
+    /// candidate judgement, so extraction later proposing the label
+    /// absorbs into the new entity instead of duplicating it. A
+    /// rejected name is never resurrected, and an already accepted
+    /// label+kind is refused — merging is the way to join those.
+    /// Moving no mention, or every mention the entity owns, is
+    /// refused: the primary branch keeps at least one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_entity(
+        &mut self,
+        label: &str,
+        normalized_name: &str,
+        kind: EntityKind,
+        link: &EntityLink,
+        judgement: &EntityJudgement,
+        candidate_judgement_id: JudgementId,
+        moved: &[MentionId],
+        now_ms: i64,
+    ) -> Result<Entity, StoreError> {
+        let source = link.entity_a();
+        let branch_id = link.entity_b();
+        let mut moved: Vec<MentionId> = moved.to_vec();
+        moved.sort();
+        moved.dedup();
+        if moved.is_empty() {
+            return Err(invalid(
+                "a split must move at least one mention".to_string(),
+            ));
+        }
+        let branch = Entity::new(branch_id, label, kind).map_err(|e| invalid(e.to_string()))?;
+        let tx = self.connection.transaction()?;
+        require_entity(&tx, source)?;
+
+        // Every moved mention exists and is currently owned by the
+        // source; the source keeps at least one mention.
+        for mention in &moved {
+            let owner: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT COALESCE(a.entity_id, c.entity_id)
+                     FROM entity_mention m
+                     JOIN entity_candidate c ON c.candidate_id = m.candidate_id
+                     LEFT JOIN entity_mention_assignment a
+                       ON a.mention_id = m.mention_id
+                      AND a.superseded_by_judgement IS NULL
+                     WHERE m.mention_id = ?1",
+                    [mention.as_stored()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match owner {
+                None => return Err(StoreError::UnknownMention(*mention)),
+                Some(owner) if owner.as_deref() != Some(entity_text(source).as_str()) => {
+                    return Err(invalid(format!(
+                        "mention {mention} does not belong to this entity"
+                    )));
+                }
+                Some(_) => {}
+            }
+        }
+
+        let owned: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM entity_mention m
+             JOIN entity_candidate c ON c.candidate_id = m.candidate_id
+             LEFT JOIN entity_mention_assignment a
+               ON a.mention_id = m.mention_id
+              AND a.superseded_by_judgement IS NULL
+             WHERE COALESCE(a.entity_id, c.entity_id) = ?1",
+            [entity_text(source)],
+            |row| row.get(0),
+        )?;
+        if owned <= moved.len() as i64 {
+            return Err(invalid(
+                "a split must leave at least one mention on the primary branch".to_string(),
+            ));
+        }
+
+        // The new label must not resurrect a rejected name or
+        // duplicate an accepted entity.
+        let rejected: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM entity_candidate
+                 WHERE normalized_name = ?1 AND review_state = 'rejected'",
+                [normalized_name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if rejected.is_some() {
+            return Err(invalid(format!(
+                "the name {label} was rejected before; a split does not resurrect it"
+            )));
+        }
+        let clash: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM entity WHERE normalized_name = ?1 AND kind = ?2",
+                params![normalized_name, kind.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if clash.is_some() {
+            return Err(invalid(format!(
+                "an entity named {label} of kind {} already exists; merge instead",
+                kind.as_str()
+            )));
+        }
+        if kind == EntityKind::Motif {
+            let motif_clash: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM motif_candidate c
+                     JOIN motif m ON m.motif_id = c.motif_id
+                     WHERE c.entity_name_key = ?1",
+                    [normalized_name],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if motif_clash.is_some() {
+                return Err(invalid(format!(
+                    "{label} is already accepted as a motif (DEC-024)"
+                )));
+            }
+        }
+        let candidate: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT candidate_id, review_state FROM entity_candidate
+                 WHERE normalized_name = ?1 AND kind = ?2",
+                params![normalized_name, kind.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((_, state)) = &candidate {
+            if review_from(state)? == ReviewState::Accepted {
+                return Err(invalid(format!(
+                    "an entity named {label} of kind {} already exists; merge instead",
+                    kind.as_str()
+                )));
+            }
+        }
+
+        insert_entity_judgement(&tx, judgement)?;
+        tx.execute(
+            "INSERT INTO entity (entity_id, canonical_label, normalized_name, kind, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                entity_text(branch_id),
+                label,
+                normalized_name,
+                kind.as_str(),
+                now_ms,
+            ],
+        )?;
+        // The accepted candidate extraction will absorb into: adopt a
+        // pending one of this name and kind, else create it.
+        let candidate_id = match candidate {
+            Some((id, _)) => {
+                tx.execute(
+                    "UPDATE entity_candidate
+                     SET review_state = 'accepted', entity_id = ?1
+                     WHERE candidate_id = ?2",
+                    params![entity_text(branch_id), id],
+                )?;
+                id
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO entity_candidate
+                         (name, normalized_name, kind, source, model_name,
+                          review_state, entity_id, created_at)
+                     VALUES (?1, ?2, ?3, 'split', NULL, 'accepted', ?4, ?5)",
+                    params![
+                        label,
+                        normalized_name,
+                        kind.as_str(),
+                        entity_text(branch_id),
+                        now_ms,
+                    ],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        let supersedes: Option<String> = tx
+            .query_row(
+                "SELECT judgement_id FROM entity_candidate_judgement
+                 WHERE candidate_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                [candidate_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let candidate_judgement = EntityCandidateJudgement::new(
+            candidate_judgement_id,
+            EntityCandidateId::from_stored(candidate_id)
+                .ok_or_else(|| corrupt("a split candidate id is not positive"))?,
+            CandidateDecision::Accept,
+            Some(kind),
+            Some(branch_id),
+            judgement.decided_by(),
+            judgement.reason().map(str::to_string),
+            supersedes.as_deref().map(judgement_from).transpose()?,
+            now_ms,
+        )
+        .map_err(|e| invalid(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO entity_candidate_judgement
+                 (judgement_id, candidate_id, decision, kind, entity_id,
+                  decided_by, reason, supersedes_judgement_id, created_at)
+             VALUES (?1, ?2, 'accept', ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                judgement_text(candidate_judgement.id()),
+                candidate_id,
+                kind.as_str(),
+                entity_text(branch_id),
+                candidate_judgement.decided_by(),
+                candidate_judgement.reason(),
+                candidate_judgement.supersedes().map(judgement_text),
+                now_ms,
+            ],
+        )?;
+        insert_entity_link(&tx, link)?;
+        for mention in &moved {
+            tx.execute(
+                "UPDATE entity_mention_assignment
+                 SET superseded_by_judgement = ?2
+                 WHERE mention_id = ?1 AND superseded_by_judgement IS NULL",
+                params![mention.as_stored(), judgement_text(judgement.id())],
+            )?;
+            tx.execute(
+                "INSERT INTO entity_mention_assignment
+                     (mention_id, entity_id, judgement_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    mention.as_stored(),
+                    entity_text(branch_id),
+                    judgement_text(judgement.id()),
+                    now_ms,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(branch)
     }
 }

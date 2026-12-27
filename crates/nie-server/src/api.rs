@@ -106,6 +106,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/entities", get(get_entities))
         .route("/api/entities/extract", post(post_extract_entities))
+        .route("/api/entities/:id", get(get_entity_detail))
+        .route("/api/entities/:id/merge", post(post_entity_merge))
+        .route("/api/entities/:id/unmerge", post(post_entity_unmerge))
+        .route("/api/entities/:id/split", post(post_entity_split))
         .route("/api/relations", get(get_relations))
         .route("/api/motif-candidates", get(get_motif_candidates))
         .route(
@@ -117,6 +121,10 @@ pub fn router(state: AppState) -> Router {
             post(post_motif_candidate_reject),
         )
         .route("/api/motifs", get(get_motifs))
+        .route("/api/motifs/:id", get(get_motif_detail))
+        .route("/api/motifs/:id/merge", post(post_motif_merge))
+        .route("/api/motifs/:id/unmerge", post(post_motif_unmerge))
+        .route("/api/motifs/:id/split", post(post_motif_split))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -1398,6 +1406,7 @@ async fn post_membership_candidate_reject(
 
 fn mention_json(mention: &nie_app::MentionRecord) -> Value {
     json!({
+        "id": mention.id,
         "document_id": mention.document_id.as_uuid().to_string(),
         "document_path": mention.document_path.as_str(),
         "revision_id": mention.revision_id.as_uuid().to_string(),
@@ -1506,12 +1515,25 @@ async fn get_relation_candidates(
 
 async fn get_entities(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
     let entities = app.workspace().entities()?;
+    let links = app.workspace().entity_links(false)?;
     Ok(Json(json!({
         "entities": entities.iter().map(|record| json!({
             "id": record.entity.id().as_uuid().to_string(),
             "label": record.entity.label(),
             "kind": record.entity.kind().as_str(),
             "mention_count": record.mention_count,
+            "merged_with": links.iter()
+                .filter(|link| link.kind() == nie_app::EntityLinkKind::Merge)
+                .filter_map(|link| {
+                    if link.entity_a() == record.entity.id() {
+                        Some(link.entity_b().as_uuid().to_string())
+                    } else if link.entity_b() == record.entity.id() {
+                        Some(link.entity_a().as_uuid().to_string())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>(),
             "created_at_ms": record.created_at_ms,
         })).collect::<Vec<_>>(),
     })))
@@ -1752,6 +1774,7 @@ async fn get_motif_candidates(
 
 async fn get_motifs(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
     let motifs = app.workspace().motifs()?;
+    let links = app.workspace().motif_links(false)?;
     Ok(Json(json!({
         "motifs": motifs.iter().map(|record| json!({
             "id": record.motif.id().as_uuid().to_string(),
@@ -1759,6 +1782,18 @@ async fn get_motifs(State(app): State<AppState>) -> Result<Json<Value>, ApiError
             "occurrence_count": record.occurrence_count,
             "occurrence_total": record.occurrence_total,
             "document_count": record.document_count,
+            "merged_with": links.iter()
+                .filter(|link| link.kind() == nie_app::MotifLinkKind::Merge)
+                .filter_map(|link| {
+                    if link.motif_a() == record.motif.id() {
+                        Some(link.motif_b().as_uuid().to_string())
+                    } else if link.motif_b() == record.motif.id() {
+                        Some(link.motif_a().as_uuid().to_string())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>(),
             "created_at_ms": record.created_at_ms,
         })).collect::<Vec<_>>(),
     })))
@@ -1821,4 +1856,323 @@ async fn post_motif_candidate_reject(
     app.workspace()
         .reject_motif_candidate(candidate, &judgement)?;
     Ok(Json(json!({ "rejected": candidate.as_stored() })))
+}
+
+// ---- handlers: entity and motif merge/split (DEC-029) ----------------------------------
+//
+// Accepted records merge by a recorded judgement and search reads
+// through the group; split moves selected mentions/occurrences onto
+// a fresh accepted record. Nothing is deleted. The judgement
+// convention is the story one; writes are locked while a job or
+// model run is busy, reads answer any time.
+
+fn entity_id_from(text: &str) -> Result<nie_app::EntityId, ApiError> {
+    nie_app::EntityId::parse(text).ok_or_else(|| ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid",
+        message: format!("`{text}` is not an entity id"),
+        field: Some("entity_id"),
+    })
+}
+
+fn motif_id_from(text: &str) -> Result<nie_app::MotifId, ApiError> {
+    nie_app::MotifId::parse(text).ok_or_else(|| ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid",
+        message: format!("`{text}` is not a motif id"),
+        field: Some("motif_id"),
+    })
+}
+
+fn entity_link_json(link: &nie_app::EntityLink) -> Value {
+    json!({
+        "id": link.id().as_uuid().to_string(),
+        "entity_a": link.entity_a().as_uuid().to_string(),
+        "entity_b": link.entity_b().as_uuid().to_string(),
+        "kind": link.kind().as_str(),
+        "superseded": link.is_superseded(),
+    })
+}
+
+fn motif_link_json(link: &nie_app::MotifLink) -> Value {
+    json!({
+        "id": link.id().as_uuid().to_string(),
+        "motif_a": link.motif_a().as_uuid().to_string(),
+        "motif_b": link.motif_b().as_uuid().to_string(),
+        "kind": link.kind().as_str(),
+        "superseded": link.is_superseded(),
+    })
+}
+
+async fn get_entity_detail(
+    State(app): State<AppState>,
+    axum::extract::Path(entity_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let entity = entity_id_from(&entity_id)?;
+    let detail = app
+        .workspace()
+        .entity_detail(entity)?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "unknown_entity", "unknown entity"))?;
+    Ok(Json(json!({
+        "entity": {
+            "id": detail.entity.id().as_uuid().to_string(),
+            "label": detail.entity.label(),
+            "kind": detail.entity.kind().as_str(),
+            "mention_count": detail.mention_count,
+            "mentions": detail.mentions.iter().map(mention_json).collect::<Vec<_>>(),
+            "links": detail.links.iter().map(|found| {
+                let mut value = entity_link_json(&found.link);
+                value["other_entity_id"] = json!(found.other_entity_id.as_uuid().to_string());
+                value["other_label"] = json!(found.other_label);
+                value["other_kind"] = json!(found.other_kind.as_str());
+                value
+            }).collect::<Vec<_>>(),
+            "judgements": detail.judgements.iter().map(|judgement| json!({
+                "id": judgement.id().as_uuid().to_string(),
+                "kind": judgement.kind().as_str(),
+                "decided_by": judgement.decided_by(),
+                "reason": judgement.reason(),
+                "created_at_ms": judgement.created_at_ms(),
+            })).collect::<Vec<_>>(),
+        },
+    })))
+}
+
+async fn post_entity_merge(
+    State(app): State<AppState>,
+    axum::extract::Path(entity_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let entity = entity_id_from(&entity_id)?;
+    let map = object(body)?;
+    let other = match map.get("other_entity_id") {
+        Some(Value::String(text)) => nie_app::EntityId::parse(text).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{text}` is not an entity id"),
+            field: Some("other_entity_id"),
+        })?,
+        Some(_) => return Err(ApiError::bad_request("`other_entity_id` must be text")),
+        None => return Err(ApiError::bad_request("`other_entity_id` is missing")),
+    };
+    let judgement = judgement_from(&map)?;
+    let link = app.workspace().merge_entities(entity, other, &judgement)?;
+    Ok(Json(json!({ "link": entity_link_json(&link) })))
+}
+
+async fn post_entity_unmerge(
+    State(app): State<AppState>,
+    axum::extract::Path(entity_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let _entity = entity_id_from(&entity_id)?;
+    let map = object(body)?;
+    let link = match map.get("link_id") {
+        Some(Value::String(text)) => {
+            nie_app::EntityLinkId::parse(text).ok_or_else(|| ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: format!("`{text}` is not an entity link id"),
+                field: Some("link_id"),
+            })?
+        }
+        Some(_) => return Err(ApiError::bad_request("`link_id` must be text")),
+        None => return Err(ApiError::bad_request("`link_id` is missing")),
+    };
+    let judgement = judgement_from(&map)?;
+    app.workspace().unmerge_entity(link, &judgement)?;
+    Ok(Json(json!({ "unmerged": link.as_uuid().to_string() })))
+}
+
+async fn post_entity_split(
+    State(app): State<AppState>,
+    axum::extract::Path(entity_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let entity = entity_id_from(&entity_id)?;
+    let map = object(body)?;
+    let label = match map.get("label") {
+        Some(Value::String(label)) if !label.trim().is_empty() => label.clone(),
+        Some(Value::String(_)) => {
+            return Err(ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: "the label must not be empty".to_string(),
+                field: Some("label"),
+            })
+        }
+        Some(_) => return Err(ApiError::bad_request("`label` must be text")),
+        None => return Err(ApiError::bad_request("`label` is missing")),
+    };
+    let kind = match map.get("kind") {
+        Some(Value::String(kind)) => nie_app::EntityKind::parse(kind).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{kind}` is not a registered entity kind"),
+            field: Some("kind"),
+        })?,
+        Some(_) => return Err(ApiError::bad_request("`kind` must be text")),
+        None => return Err(ApiError::bad_request("`kind` is missing")),
+    };
+    let moved = match map.get("mention_ids") {
+        Some(Value::Array(items)) => {
+            let mut moved = Vec::new();
+            for item in items {
+                let Some(id) = item.as_i64().and_then(nie_app::MentionId::from_stored) else {
+                    return Err(ApiError {
+                        status: StatusCode::BAD_REQUEST,
+                        code: "invalid",
+                        message: "`mention_ids` must be mention numbers".to_string(),
+                        field: Some("mention_ids"),
+                    });
+                };
+                moved.push(id);
+            }
+            moved
+        }
+        Some(_) => return Err(ApiError::bad_request("`mention_ids` must be a list")),
+        None => return Err(ApiError::bad_request("`mention_ids` is missing")),
+    };
+    let judgement = judgement_from(&map)?;
+    let (branch, link) = app
+        .workspace()
+        .split_entity(entity, &label, kind, &moved, &judgement)?;
+    Ok(Json(json!({
+        "entity": {
+            "id": branch.id().as_uuid().to_string(),
+            "label": branch.label(),
+            "kind": branch.kind().as_str(),
+        },
+        "link": entity_link_json(&link),
+    })))
+}
+
+async fn get_motif_detail(
+    State(app): State<AppState>,
+    axum::extract::Path(motif_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let motif = motif_id_from(&motif_id)?;
+    let detail = app
+        .workspace()
+        .motif_detail(motif)?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "unknown_motif", "unknown motif"))?;
+    Ok(Json(json!({
+        "motif": {
+            "id": detail.motif.id().as_uuid().to_string(),
+            "label": detail.motif.label(),
+            "occurrence_count": detail.occurrence_count,
+            "occurrence_total": detail.occurrence_total,
+            "document_count": detail.document_count,
+            "occurrences": detail.occurrences.iter().map(mention_json).collect::<Vec<_>>(),
+            "links": detail.links.iter().map(|found| {
+                let mut value = motif_link_json(&found.link);
+                value["other_motif_id"] = json!(found.other_motif_id.as_uuid().to_string());
+                value["other_label"] = json!(found.other_label);
+                value
+            }).collect::<Vec<_>>(),
+            "judgements": detail.judgements.iter().map(|judgement| json!({
+                "id": judgement.id().as_uuid().to_string(),
+                "kind": judgement.kind().as_str(),
+                "decided_by": judgement.decided_by(),
+                "reason": judgement.reason(),
+                "created_at_ms": judgement.created_at_ms(),
+            })).collect::<Vec<_>>(),
+        },
+    })))
+}
+
+async fn post_motif_merge(
+    State(app): State<AppState>,
+    axum::extract::Path(motif_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let motif = motif_id_from(&motif_id)?;
+    let map = object(body)?;
+    let other = match map.get("other_motif_id") {
+        Some(Value::String(text)) => nie_app::MotifId::parse(text).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{text}` is not a motif id"),
+            field: Some("other_motif_id"),
+        })?,
+        Some(_) => return Err(ApiError::bad_request("`other_motif_id` must be text")),
+        None => return Err(ApiError::bad_request("`other_motif_id` is missing")),
+    };
+    let judgement = judgement_from(&map)?;
+    let link = app.workspace().merge_motifs(motif, other, &judgement)?;
+    Ok(Json(json!({ "link": motif_link_json(&link) })))
+}
+
+async fn post_motif_unmerge(
+    State(app): State<AppState>,
+    axum::extract::Path(motif_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let _motif = motif_id_from(&motif_id)?;
+    let map = object(body)?;
+    let link = match map.get("link_id") {
+        Some(Value::String(text)) => nie_app::MotifLinkId::parse(text).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{text}` is not a motif link id"),
+            field: Some("link_id"),
+        })?,
+        Some(_) => return Err(ApiError::bad_request("`link_id` must be text")),
+        None => return Err(ApiError::bad_request("`link_id` is missing")),
+    };
+    let judgement = judgement_from(&map)?;
+    app.workspace().unmerge_motif(link, &judgement)?;
+    Ok(Json(json!({ "unmerged": link.as_uuid().to_string() })))
+}
+
+async fn post_motif_split(
+    State(app): State<AppState>,
+    axum::extract::Path(motif_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let motif = motif_id_from(&motif_id)?;
+    let map = object(body)?;
+    let label = match map.get("label") {
+        Some(Value::String(label)) if !label.trim().is_empty() => label.clone(),
+        Some(Value::String(_)) => {
+            return Err(ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: "the label must not be empty".to_string(),
+                field: Some("label"),
+            })
+        }
+        Some(_) => return Err(ApiError::bad_request("`label` must be text")),
+        None => return Err(ApiError::bad_request("`label` is missing")),
+    };
+    let moved = match map.get("occurrence_ids") {
+        Some(Value::Array(items)) => {
+            let mut moved = Vec::new();
+            for item in items {
+                let Some(id) = item.as_i64().and_then(nie_app::OccurrenceId::from_stored) else {
+                    return Err(ApiError {
+                        status: StatusCode::BAD_REQUEST,
+                        code: "invalid",
+                        message: "`occurrence_ids` must be occurrence numbers".to_string(),
+                        field: Some("occurrence_ids"),
+                    });
+                };
+                moved.push(id);
+            }
+            moved
+        }
+        Some(_) => return Err(ApiError::bad_request("`occurrence_ids` must be a list")),
+        None => return Err(ApiError::bad_request("`occurrence_ids` is missing")),
+    };
+    let judgement = judgement_from(&map)?;
+    let (branch, link) = app
+        .workspace()
+        .split_motif(motif, &label, &moved, &judgement)?;
+    Ok(Json(json!({
+        "motif": {
+            "id": branch.id().as_uuid().to_string(),
+            "label": branch.label(),
+        },
+        "link": motif_link_json(&link),
+    })))
 }

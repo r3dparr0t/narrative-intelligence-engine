@@ -40,17 +40,20 @@ pub use continuity::{
     ContinuityJudgement, ContinuityKind, ContinuityRank, ReviewState,
 };
 pub use entity::{
-    CandidateDecision, Entity, EntityCandidateJudgement, EntityError, EntityKind, ProposalSource,
-    Relation, RelationCandidateJudgement,
+    CandidateDecision, Entity, EntityCandidateJudgement, EntityError, EntityJudgement,
+    EntityJudgementKind, EntityKind, EntityLink, EntityLinkKind, ProposalSource, Relation,
+    RelationCandidateJudgement,
 };
 pub use evidence::{EvidenceError, EvidenceFragments};
 pub use hash::{ContentHash, ContentHasher, HashAlgo};
 pub use ids::{
-    BlockId, DocumentId, EntityCandidateId, EntityId, HypothesisId, JudgementId,
-    MembershipCandidateId, MembershipId, MotifCandidateId, MotifId, RelationCandidateId,
-    RelationId, RevisionId, SourceRootId, StoryId, StoryLinkId,
+    BlockId, DocumentId, EntityCandidateId, EntityId, EntityLinkId, HypothesisId, JudgementId,
+    MembershipCandidateId, MembershipId, MentionId, MotifCandidateId, MotifId, MotifLinkId,
+    OccurrenceId, RelationCandidateId, RelationId, RevisionId, SourceRootId, StoryId, StoryLinkId,
 };
-pub use motif::{Motif, MotifCandidateJudgement};
+pub use motif::{
+    Motif, MotifCandidateJudgement, MotifJudgement, MotifJudgementKind, MotifLink, MotifLinkKind,
+};
 pub use offset_map::{Fidelity, MappedSource, OffsetMap, OffsetMapError, SegmentSpec};
 pub use source::{DecodeError, DecodeFailure, DecodedSource, RawSource};
 pub use span::{Decoded, DecodedSpan, Derived, DerivedSpan, Raw, RawSpan, Space, Span, SpanError};

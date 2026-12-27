@@ -16,9 +16,10 @@
 
 use nie_domain::{
     CandidateDecision, DocumentId, JudgementId, Motif, MotifCandidateId, MotifCandidateJudgement,
-    MotifId, ReviewState,
+    MotifId, MotifJudgement, MotifJudgementKind, MotifLink, MotifLinkId, MotifLinkKind,
+    OccurrenceId, ReviewState,
 };
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Transaction};
 use uuid::Uuid;
 
 use crate::entities::{MentionRecord, NewMention, ProposalCounts};
@@ -177,7 +178,9 @@ pub struct MotifRecord {
     pub motif: Motif,
     /// Identity key.
     pub normalized_label: String,
-    /// Stored occurrences recorded for it (through its candidate).
+    /// Stored occurrences currently owned by it: through its
+    /// candidate, minus occurrences a split moved away, plus
+    /// occurrences a split moved onto it (DEC-029).
     pub occurrence_count: usize,
     /// Occurrences known in total.
     pub occurrence_total: usize,
@@ -209,6 +212,65 @@ fn motif_from(text: &str) -> Result<MotifId, StoreError> {
     Uuid::parse_str(text)
         .map(MotifId::from_uuid)
         .map_err(|_| corrupt(format!("`{text}` is not a motif id")))
+}
+
+fn motif_link_text(id: MotifLinkId) -> String {
+    id.as_uuid().to_string()
+}
+
+fn motif_link_from(text: &str) -> Result<MotifLinkId, StoreError> {
+    Uuid::parse_str(text)
+        .map(MotifLinkId::from_uuid)
+        .map_err(|_| corrupt(format!("`{text}` is not a motif link id")))
+}
+
+fn require_motif(tx: &Transaction<'_>, motif: MotifId) -> Result<(), StoreError> {
+    let found: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM motif WHERE motif_id = ?1",
+            [motif_text(motif)],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match found {
+        Some(_) => Ok(()),
+        None => Err(StoreError::UnknownMotif(motif)),
+    }
+}
+
+fn insert_motif_judgement(
+    tx: &Transaction<'_>,
+    judgement: &MotifJudgement,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO motif_judgement (judgement_id, kind, decided_by, reason, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            judgement_text(judgement.id()),
+            judgement.kind().as_str(),
+            judgement.decided_by(),
+            judgement.reason(),
+            judgement.created_at_ms(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_motif_link(tx: &Transaction<'_>, link: &MotifLink) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO motif_link
+             (link_id, motif_a, motif_b, kind, judgement_id, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            motif_link_text(link.id()),
+            motif_text(link.motif_a()),
+            motif_text(link.motif_b()),
+            link.kind().as_str(),
+            judgement_text(link.judgement_id()),
+            link.created_at_ms(),
+        ],
+    )?;
+    Ok(())
 }
 
 fn decision_from(text: &str) -> Result<CandidateDecision, StoreError> {
@@ -458,7 +520,11 @@ impl Store {
             "SELECT m.motif_id, m.canonical_label, m.normalized_label, m.created_at,
                     c.document_count, c.occurrence_total,
                     (SELECT COUNT(*) FROM motif_occurrence o
-                     WHERE o.candidate_id = c.candidate_id)
+                     JOIN motif_candidate oc ON oc.candidate_id = o.candidate_id
+                     LEFT JOIN motif_occurrence_assignment a
+                       ON a.occurrence_id = o.occurrence_id
+                      AND a.superseded_by_judgement IS NULL
+                     WHERE COALESCE(a.motif_id, oc.motif_id) = m.motif_id)
              FROM motif m
              JOIN motif_candidate c ON c.motif_id = m.motif_id
              ORDER BY m.canonical_label, m.motif_id",
@@ -499,9 +565,12 @@ impl Store {
     pub fn motif_presence(&self) -> Result<Vec<MotifPresenceRecord>, StoreError> {
         let mut statement = self.connection.prepare(
             "SELECT m.motif_id, m.canonical_label, o.document_id, COUNT(*)
-             FROM motif m
-             JOIN motif_candidate c ON c.motif_id = m.motif_id
-             JOIN motif_occurrence o ON o.candidate_id = c.candidate_id
+             FROM motif_occurrence o
+             JOIN motif_candidate c ON c.candidate_id = o.candidate_id
+             LEFT JOIN motif_occurrence_assignment a
+               ON a.occurrence_id = o.occurrence_id
+              AND a.superseded_by_judgement IS NULL
+             JOIN motif m ON m.motif_id = COALESCE(a.motif_id, c.motif_id)
              JOIN document d ON d.document_id = o.document_id
                   AND d.active_revision_id = o.revision_id
                   AND d.state = 'live'
@@ -660,5 +729,388 @@ impl Store {
         )?;
         tx.commit()?;
         Ok((judgement, motif))
+    }
+    /// Occurrences currently owned by an accepted motif (DEC-029):
+    /// proposed under its candidate, minus occurrences a split moved
+    /// away, plus occurrences a split moved onto it. Oldest first.
+    pub fn motif_occurrences(&self, motif: MotifId) -> Result<Vec<MentionRecord>, StoreError> {
+        self.mentions_query(
+            "SELECT o.rowid, o.document_id, d.current_path, o.revision_id, o.block_id,
+                    o.raw_start, o.raw_end, o.surface_form, o.evidence_text,
+                    o.source, o.created_at
+             FROM motif_occurrence o
+             JOIN motif_candidate c ON c.candidate_id = o.candidate_id
+             JOIN document d ON d.document_id = o.document_id
+             LEFT JOIN motif_occurrence_assignment a
+               ON a.occurrence_id = o.occurrence_id
+              AND a.superseded_by_judgement IS NULL
+             WHERE COALESCE(a.motif_id, c.motif_id) = ?1
+             ORDER BY o.created_at, o.rowid",
+            [motif_text(motif)],
+        )
+    }
+
+    /// Motif merge/split links; superseded ones only when asked
+    /// (history), oldest first.
+    pub fn motif_links(&self, include_superseded: bool) -> Result<Vec<MotifLink>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT link_id, motif_a, motif_b, kind, judgement_id,
+                    superseded_by_judgement, created_at
+             FROM motif_link
+             WHERE (?1 OR superseded_by_judgement IS NULL)
+             ORDER BY created_at, rowid",
+        )?;
+        let rows = statement.query_map([include_superseded], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, i64>(6)?,
+            ))
+        })?;
+        let mut links = Vec::new();
+        for row in rows {
+            let (id, a, b, kind, judgement, superseded, at) = row?;
+            links.push(MotifLink::from_stored(
+                motif_link_from(&id)?,
+                motif_from(&a)?,
+                motif_from(&b)?,
+                MotifLinkKind::parse(&kind)
+                    .ok_or_else(|| corrupt(format!("unknown motif link kind `{kind}`")))?,
+                judgement_from(&judgement)?,
+                superseded.as_deref().map(judgement_from).transpose()?,
+                at,
+            ));
+        }
+        Ok(links)
+    }
+
+    /// Every motif merge/unmerge/split judgement, oldest first.
+    pub fn motif_judgements(&self) -> Result<Vec<MotifJudgement>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT judgement_id, kind, decided_by, reason, created_at
+             FROM motif_judgement ORDER BY created_at, rowid",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        let mut judgements = Vec::new();
+        for row in rows {
+            let (id, kind, decided_by, reason, at) = row?;
+            judgements.push(
+                MotifJudgement::new(
+                    judgement_from(&id)?,
+                    MotifJudgementKind::parse(&kind)
+                        .ok_or_else(|| corrupt(format!("unknown motif judgement kind `{kind}`")))?,
+                    decided_by,
+                    reason,
+                    at,
+                )
+                .map_err(|e| corrupt(format!("stored judgement is invalid: {e}")))?,
+            );
+        }
+        Ok(judgements)
+    }
+
+    /// Merge two accepted motifs: both ids, labels and evidence
+    /// preserved, one link created (DEC-029, the story pattern). A
+    /// pair already merged (in either order) is refused.
+    pub fn merge_motifs(
+        &mut self,
+        link: &MotifLink,
+        judgement: &MotifJudgement,
+    ) -> Result<(), StoreError> {
+        let tx = self.connection.transaction()?;
+        require_motif(&tx, link.motif_a())?;
+        require_motif(&tx, link.motif_b())?;
+        let already: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM motif_link
+                 WHERE kind = 'merge' AND superseded_by_judgement IS NULL
+                   AND ((motif_a = ?1 AND motif_b = ?2)
+                        OR (motif_a = ?2 AND motif_b = ?1))",
+                params![motif_text(link.motif_a()), motif_text(link.motif_b())],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if already.is_some() {
+            return Err(invalid("these motifs are already merged".to_string()));
+        }
+        insert_motif_judgement(&tx, judgement)?;
+        insert_motif_link(&tx, link)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Unmerge: supersede the merge link by a new judgement.
+    /// Occurrences and evidence are not touched. A split link cannot
+    /// be unmerged.
+    pub fn unmerge_motif(
+        &mut self,
+        link: MotifLinkId,
+        judgement: &MotifJudgement,
+    ) -> Result<(), StoreError> {
+        let tx = self.connection.transaction()?;
+        let current: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT kind, superseded_by_judgement FROM motif_link WHERE link_id = ?1",
+                [motif_link_text(link)],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match current {
+            None => return Err(StoreError::UnknownMotifLink(link)),
+            Some((kind, _)) if kind != "merge" => {
+                return Err(invalid("only a merge link can be unmerged".to_string()));
+            }
+            Some((_, Some(_))) => {
+                return Err(invalid("this link is already superseded".to_string()));
+            }
+            Some(_) => {}
+        }
+        insert_motif_judgement(&tx, judgement)?;
+        tx.execute(
+            "UPDATE motif_link SET superseded_by_judgement = ?2 WHERE link_id = ?1",
+            params![motif_link_text(link), judgement_text(judgement.id())],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Split selected occurrences of an accepted motif onto a fresh
+    /// accepted motif (DEC-029), one transaction, nothing deleted:
+    /// the motif twin of `split_entity`. Occurrence rows keep their
+    /// candidate, span and provenance; an assignment row per moved
+    /// occurrence records the new owner under the split judgement.
+    /// The new label gets an accepted candidate (or a pending one of
+    /// that label adopted) with its own candidate judgement, so
+    /// extraction later proposing the label absorbs into the new
+    /// motif instead of duplicating it. A rejected label is never
+    /// resurrected, and an already accepted label is refused —
+    /// merging is the way to join those. Moving no occurrence, or
+    /// every occurrence the motif owns, is refused.
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_motif(
+        &mut self,
+        label: &str,
+        normalized_label: &str,
+        entity_name_key: &str,
+        link: &MotifLink,
+        judgement: &MotifJudgement,
+        candidate_judgement_id: JudgementId,
+        moved: &[OccurrenceId],
+        now_ms: i64,
+    ) -> Result<Motif, StoreError> {
+        let source = link.motif_a();
+        let branch_id = link.motif_b();
+        let mut moved: Vec<OccurrenceId> = moved.to_vec();
+        moved.sort();
+        moved.dedup();
+        if moved.is_empty() {
+            return Err(invalid(
+                "a split must move at least one occurrence".to_string(),
+            ));
+        }
+        let branch = Motif::new(branch_id, label).map_err(|e| invalid(e.to_string()))?;
+        let tx = self.connection.transaction()?;
+        require_motif(&tx, source)?;
+
+        let mut documents = std::collections::BTreeSet::new();
+        for occurrence in &moved {
+            let owner: Option<(Option<String>, String)> = tx
+                .query_row(
+                    "SELECT COALESCE(a.motif_id, c.motif_id), o.document_id
+                     FROM motif_occurrence o
+                     JOIN motif_candidate c ON c.candidate_id = o.candidate_id
+                     LEFT JOIN motif_occurrence_assignment a
+                       ON a.occurrence_id = o.occurrence_id
+                      AND a.superseded_by_judgement IS NULL
+                     WHERE o.occurrence_id = ?1",
+                    [occurrence.as_stored()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            match owner {
+                None => return Err(StoreError::UnknownOccurrence(*occurrence)),
+                Some((owner, _)) if owner.as_deref() != Some(motif_text(source).as_str()) => {
+                    return Err(invalid(format!(
+                        "occurrence {occurrence} does not belong to this motif"
+                    )));
+                }
+                Some((_, document)) => {
+                    documents.insert(document);
+                }
+            }
+        }
+
+        let owned: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM motif_occurrence o
+             JOIN motif_candidate c ON c.candidate_id = o.candidate_id
+             LEFT JOIN motif_occurrence_assignment a
+               ON a.occurrence_id = o.occurrence_id
+              AND a.superseded_by_judgement IS NULL
+             WHERE COALESCE(a.motif_id, c.motif_id) = ?1",
+            [motif_text(source)],
+            |row| row.get(0),
+        )?;
+        if owned <= moved.len() as i64 {
+            return Err(invalid(
+                "a split must leave at least one occurrence on the primary branch".to_string(),
+            ));
+        }
+
+        let candidate: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT candidate_id, review_state FROM motif_candidate
+                 WHERE normalized_label = ?1",
+                [normalized_label],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((_, state)) = &candidate {
+            match review_from(state)? {
+                ReviewState::Rejected => {
+                    return Err(invalid(format!(
+                        "the label {label} was rejected before; a split does not resurrect it"
+                    )));
+                }
+                ReviewState::Accepted => {
+                    return Err(invalid(format!(
+                        "a motif named {label} already exists; merge instead"
+                    )));
+                }
+                _ => {}
+            }
+        }
+        let clash: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM motif WHERE normalized_label = ?1",
+                [normalized_label],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if clash.is_some() {
+            return Err(invalid(format!(
+                "a motif named {label} already exists; merge instead"
+            )));
+        }
+        let entity_motif: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM entity WHERE normalized_name = ?1 AND kind = 'motif'",
+                [entity_name_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if entity_motif.is_some() {
+            return Err(invalid(format!(
+                "{label} is already accepted as an entity of kind motif"
+            )));
+        }
+
+        insert_motif_judgement(&tx, judgement)?;
+        tx.execute(
+            "INSERT INTO motif (motif_id, canonical_label, normalized_label, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![motif_text(branch_id), label, normalized_label, now_ms],
+        )?;
+        let candidate_id = match candidate {
+            Some((id, _)) => {
+                tx.execute(
+                    "UPDATE motif_candidate
+                     SET review_state = 'accepted', motif_id = ?1
+                     WHERE candidate_id = ?2",
+                    params![motif_text(branch_id), id],
+                )?;
+                id
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO motif_candidate
+                         (label, normalized_label, entity_name_key, basis_json,
+                          document_count, occurrence_total, review_state, motif_id,
+                          created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'accepted', ?7, ?8)",
+                    params![
+                        label,
+                        normalized_label,
+                        entity_name_key,
+                        MotifBasis::default().to_json(),
+                        documents.len() as i64,
+                        moved.len() as i64,
+                        motif_text(branch_id),
+                        now_ms,
+                    ],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        let supersedes: Option<String> = tx
+            .query_row(
+                "SELECT judgement_id FROM motif_candidate_judgement
+                 WHERE candidate_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                [candidate_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let candidate_judgement = MotifCandidateJudgement::new(
+            candidate_judgement_id,
+            MotifCandidateId::from_stored(candidate_id)
+                .ok_or_else(|| corrupt("a split candidate id is not positive"))?,
+            CandidateDecision::Accept,
+            Some(label.to_string()),
+            Some(branch_id),
+            judgement.decided_by(),
+            judgement.reason().map(str::to_string),
+            supersedes.as_deref().map(judgement_from).transpose()?,
+            now_ms,
+        )
+        .map_err(|e| invalid(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO motif_candidate_judgement
+                 (judgement_id, candidate_id, decision, label, motif_id,
+                  decided_by, reason, supersedes_judgement_id, created_at)
+             VALUES (?1, ?2, 'accept', ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                judgement_text(candidate_judgement.id()),
+                candidate_id,
+                label,
+                motif_text(branch_id),
+                candidate_judgement.decided_by(),
+                candidate_judgement.reason(),
+                candidate_judgement.supersedes().map(judgement_text),
+                now_ms,
+            ],
+        )?;
+        insert_motif_link(&tx, link)?;
+        for occurrence in &moved {
+            tx.execute(
+                "UPDATE motif_occurrence_assignment
+                 SET superseded_by_judgement = ?2
+                 WHERE occurrence_id = ?1 AND superseded_by_judgement IS NULL",
+                params![occurrence.as_stored(), judgement_text(judgement.id())],
+            )?;
+            tx.execute(
+                "INSERT INTO motif_occurrence_assignment
+                     (occurrence_id, motif_id, judgement_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    occurrence.as_stored(),
+                    motif_text(branch_id),
+                    judgement_text(judgement.id()),
+                    now_ms,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(branch)
     }
 }

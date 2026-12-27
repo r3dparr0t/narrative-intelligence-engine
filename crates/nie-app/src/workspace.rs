@@ -18,16 +18,18 @@ use crate::semantic::{
 use crate::settings::{load_or_default, save_settings, Language, Settings, SettingsError};
 use crate::story::{DocumentChoice, HumanJudgement, StoryDetail, StoryView};
 use nie_domain::{
-    ContinuityJudgement, Entity, EntityCandidateId, EntityKind, HypothesisId,
-    MembershipCandidateId, MembershipId, MembershipRole, MembershipTarget, Motif, MotifCandidateId,
-    Relation, RelationCandidateId, ReviewState, Story, StoryId, StoryLinkId, StoryMembership,
+    ContinuityJudgement, Entity, EntityCandidateId, EntityId, EntityKind, EntityLink, EntityLinkId,
+    HypothesisId, MembershipCandidateId, MembershipId, MembershipRole, MembershipTarget, MentionId,
+    Motif, MotifCandidateId, MotifId, MotifLink, MotifLinkId, OccurrenceId, Relation,
+    RelationCandidateId, ReviewState, Story, StoryId, StoryLinkId, StoryMembership,
 };
 use nie_storage::{
     EntityCandidateRecord, EntityRecord, HypothesisRecord, MembershipCandidateRecord,
     MotifCandidateRecord, MotifRecord, RelationCandidateRecord, RelationRecord,
 };
 
-use crate::entities::ExtractionReport;
+use crate::entities::{EntityDetail, ExtractionReport};
+use crate::motifs::MotifDetail;
 
 /// Why a workspace request was refused.
 #[derive(Debug, thiserror::Error)]
@@ -951,6 +953,93 @@ impl Workspace {
         judgement: &HumanJudgement,
     ) -> Result<(), WorkspaceError> {
         self.judgement_write(|app| app.reject_motif_candidate(candidate, judgement))
+    }
+    /// One accepted entity in full (DEC-029). Read-only.
+    pub fn entity_detail(&self, entity: EntityId) -> Result<Option<EntityDetail>, WorkspaceError> {
+        Ok(self.lock().app.entity_detail(entity)?)
+    }
+
+    /// Entity merge/split links; superseded only when asked. Read-only.
+    pub fn entity_links(
+        &self,
+        include_superseded: bool,
+    ) -> Result<Vec<EntityLink>, WorkspaceError> {
+        Ok(self.lock().app.entity_links(include_superseded)?)
+    }
+
+    /// Merge two accepted entities by a recorded judgement (DEC-029).
+    /// Locked while a job or model run is busy, like other judgement
+    /// writes.
+    pub fn merge_entities(
+        &self,
+        a: EntityId,
+        b: EntityId,
+        judgement: &HumanJudgement,
+    ) -> Result<EntityLink, WorkspaceError> {
+        self.judgement_write(|app| app.merge_entities(a, b, judgement))
+    }
+
+    /// Unmerge an entity link by a recorded judgement (DEC-029).
+    pub fn unmerge_entity(
+        &self,
+        link: EntityLinkId,
+        judgement: &HumanJudgement,
+    ) -> Result<(), WorkspaceError> {
+        self.judgement_write(|app| app.unmerge_entity(link, judgement))
+    }
+
+    /// Split selected mentions onto a fresh accepted entity by a
+    /// recorded judgement (DEC-029).
+    pub fn split_entity(
+        &self,
+        entity: EntityId,
+        label: &str,
+        kind: EntityKind,
+        moved: &[MentionId],
+        judgement: &HumanJudgement,
+    ) -> Result<(Entity, EntityLink), WorkspaceError> {
+        self.judgement_write(|app| app.split_entity(entity, label, kind, moved, judgement))
+    }
+
+    /// One accepted motif in full (DEC-029). Read-only.
+    pub fn motif_detail(&self, motif: MotifId) -> Result<Option<MotifDetail>, WorkspaceError> {
+        Ok(self.lock().app.motif_detail(motif)?)
+    }
+
+    /// Motif merge/split links; superseded only when asked. Read-only.
+    pub fn motif_links(&self, include_superseded: bool) -> Result<Vec<MotifLink>, WorkspaceError> {
+        Ok(self.lock().app.motif_links(include_superseded)?)
+    }
+
+    /// Merge two accepted motifs by a recorded judgement (DEC-029).
+    pub fn merge_motifs(
+        &self,
+        a: MotifId,
+        b: MotifId,
+        judgement: &HumanJudgement,
+    ) -> Result<MotifLink, WorkspaceError> {
+        self.judgement_write(|app| app.merge_motifs(a, b, judgement))
+    }
+
+    /// Unmerge a motif link by a recorded judgement (DEC-029).
+    pub fn unmerge_motif(
+        &self,
+        link: MotifLinkId,
+        judgement: &HumanJudgement,
+    ) -> Result<(), WorkspaceError> {
+        self.judgement_write(|app| app.unmerge_motif(link, judgement))
+    }
+
+    /// Split selected occurrences onto a fresh accepted motif by a
+    /// recorded judgement (DEC-029).
+    pub fn split_motif(
+        &self,
+        motif: MotifId,
+        label: &str,
+        moved: &[OccurrenceId],
+        judgement: &HumanJudgement,
+    ) -> Result<(Motif, MotifLink), WorkspaceError> {
+        self.judgement_write(|app| app.split_motif(motif, label, moved, judgement))
     }
 }
 

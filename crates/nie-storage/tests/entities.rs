@@ -66,7 +66,13 @@ fn a_v4_database_upgrades_in_place_and_entity_candidates_work() {
     {
         let conn = rusqlite::Connection::open(data.join(DATABASE_FILE)).unwrap();
         conn.execute_batch(
-            "DROP TABLE embedding_chunk;
+            "DROP TABLE motif_occurrence_assignment;
+             DROP TABLE motif_link;
+             DROP TABLE motif_judgement;
+             DROP TABLE entity_mention_assignment;
+             DROP TABLE entity_link;
+             DROP TABLE entity_judgement;
+             DROP TABLE embedding_chunk;
              DROP TABLE motif_candidate_judgement;
              DROP TABLE motif_occurrence;
              DROP TABLE motif_candidate;
@@ -87,7 +93,7 @@ fn a_v4_database_upgrades_in_place_and_entity_candidates_work() {
     // Reopening migrates to v5 without losing the document.
     let mut store = Store::open(&data, &[]).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 8);
+    assert_eq!(SCHEMA_VERSION, 9);
     assert_eq!(store.documents(root).unwrap().len(), 1);
     assert!(store
         .entity_candidates(Some(ReviewState::Unreviewed))
@@ -155,4 +161,173 @@ fn a_v4_database_upgrades_in_place_and_entity_candidates_work() {
         .unwrap()
         .is_empty());
     assert!(store.entities().unwrap().is_empty());
+}
+
+#[test]
+fn a_v8_database_upgrades_in_place_and_entity_split_works() {
+    // DEC-029: schema v9 adds link/judgement/assignment tables and
+    // widens the entity candidate source CHECK for split-created
+    // candidates, rebuilding the table with every row copied.
+    use nie_domain::{
+        EntityJudgement, EntityJudgementKind, EntityLink, EntityLinkId, EntityLinkKind, MentionId,
+    };
+
+    let dir = tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = SourceRootId::from_uuid(Uuid::from_u128(7));
+    let document_id = DocumentId::from_uuid(Uuid::from_u128(1));
+    let revision_id = RevisionId::from_uuid(Uuid::from_u128(101));
+    let bytes = "ایرج آمد و ایرج رفت.\n".as_bytes();
+    let entity_id = EntityId::from_uuid(Uuid::from_u128(51));
+
+    {
+        let mut store = Store::open(&data, &[]).unwrap();
+        store.register_root(root, "/vault", 1).unwrap();
+        let mut commit = ScanCommit::empty(root, 100, 200);
+        commit.created.push(NewDocumentRecord {
+            document_id,
+            path: VaultPath::new("کاتب.md").unwrap(),
+            revision: RevisionRecord {
+                revision_id,
+                document_id,
+                payload: RevisionPayload::Decoded {
+                    raw: RawSource::new(bytes.to_vec()),
+                    bom_len: 0,
+                },
+            },
+        });
+        commit.parses.push(ParseRecord {
+            revision_id,
+            parsed: parsed_for(bytes),
+        });
+        store.commit_scan(commit).unwrap();
+        let mention = |start: u64| NewMention {
+            document_id,
+            revision_id,
+            block_id: None,
+            raw_start: start,
+            raw_end: start + "ایرج".len() as u64,
+            surface_form: "ایرج".into(),
+            evidence_text: "ایرج".into(),
+            source: ProposalSource::Frontmatter,
+        };
+        let proposal = |start: u64| NewEntityCandidate {
+            name: "ایرج".into(),
+            normalized_name: "ایرج".into(),
+            kind: EntityKind::Character,
+            source: ProposalSource::Frontmatter,
+            model_name: None,
+            mention: mention(start),
+        };
+        store
+            .insert_entity_proposals(&[proposal(0), proposal(19)], 300)
+            .unwrap();
+        let candidate = store
+            .entity_candidates(Some(ReviewState::Unreviewed))
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(candidate.mentions.len(), 2);
+        store
+            .judge_entity_candidate(
+                JudgementId::from_uuid(Uuid::from_u128(50)),
+                entity_id,
+                candidate.id,
+                CandidateDecision::Accept,
+                Some(EntityKind::Character),
+                "منوچهر",
+                None,
+                400,
+            )
+            .unwrap();
+    }
+    // Roll back to the v8 shape: no merge/split tables, the narrower
+    // candidate source CHECK, user_version = 8.
+    {
+        let conn = rusqlite::Connection::open(data.join(DATABASE_FILE)).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE motif_occurrence_assignment;
+             DROP TABLE motif_link;
+             DROP TABLE motif_judgement;
+             DROP TABLE entity_mention_assignment;
+             DROP TABLE entity_link;
+             DROP TABLE entity_judgement;
+             CREATE TABLE entity_candidate_v8 (
+                 candidate_id    INTEGER PRIMARY KEY,
+                 name            TEXT NOT NULL,
+                 normalized_name TEXT NOT NULL,
+                 kind            TEXT NOT NULL CHECK (kind IN
+                                     ('character', 'person', 'place', 'organization',
+                                      'object', 'event', 'concept', 'motif',
+                                      'document-world', 'unknown')),
+                 source          TEXT NOT NULL CHECK (source IN
+                                     ('wikilink', 'frontmatter', 'model')),
+                 model_name      TEXT,
+                 review_state    TEXT NOT NULL CHECK (review_state IN
+                                     ('unreviewed', 'accepted', 'rejected',
+                                      'needs_more_evidence')),
+                 entity_id       TEXT REFERENCES entity (entity_id),
+                 created_at      INTEGER NOT NULL,
+                 UNIQUE (normalized_name, kind),
+                 CHECK ((review_state = 'accepted') = (entity_id IS NOT NULL))
+             ) STRICT;
+             INSERT INTO entity_candidate_v8 SELECT * FROM entity_candidate;
+             DROP TABLE entity_candidate;
+             ALTER TABLE entity_candidate_v8 RENAME TO entity_candidate;
+             PRAGMA user_version = 8;",
+        )
+        .unwrap();
+    }
+
+    let mut store = Store::open(&data, &[]).unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    assert_eq!(SCHEMA_VERSION, 9);
+    let entities = store.entities().unwrap();
+    assert_eq!(entities.len(), 1);
+    assert_eq!(entities[0].mention_count, 2);
+    let mentions = store.entity_mentions(entity_id).unwrap();
+    assert_eq!(mentions.len(), 2);
+
+    // Split works on the migrated database, and the split-created
+    // candidate carries source `split`.
+    let judgement = EntityJudgement::new(
+        JudgementId::from_uuid(Uuid::from_u128(60)),
+        EntityJudgementKind::Split,
+        "منوچهر",
+        None,
+        500,
+    )
+    .unwrap();
+    let link = EntityLink::new(
+        EntityLinkId::from_uuid(Uuid::from_u128(61)),
+        entity_id,
+        EntityId::from_uuid(Uuid::from_u128(52)),
+        EntityLinkKind::Split,
+        judgement.id(),
+        500,
+    )
+    .unwrap();
+    let branch = store
+        .split_entity(
+            "آقای ایرج",
+            "آقایایرج",
+            EntityKind::Character,
+            &link,
+            &judgement,
+            JudgementId::from_uuid(Uuid::from_u128(62)),
+            &[MentionId::from_stored(mentions[0].id).unwrap()],
+            500,
+        )
+        .unwrap();
+    assert_eq!(store.entity_mentions(entity_id).unwrap().len(), 1);
+    assert_eq!(store.entity_mentions(branch.id()).unwrap().len(), 1);
+    assert_eq!(store.entity_links(false).unwrap().len(), 1);
+    let candidates = store.entity_candidates(None).unwrap();
+    let split_candidate = candidates
+        .iter()
+        .find(|candidate| candidate.name == "آقای ایرج")
+        .unwrap();
+    assert_eq!(split_candidate.source, ProposalSource::Split);
+    assert_eq!(split_candidate.review_state, ReviewState::Accepted);
 }
