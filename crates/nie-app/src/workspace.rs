@@ -14,12 +14,12 @@ use crate::settings::{load_or_default, save_settings, Language, Settings, Settin
 use crate::story::{HumanJudgement, StoryView};
 use nie_domain::{
     ContinuityJudgement, Entity, EntityCandidateId, EntityKind, HypothesisId,
-    MembershipCandidateId, MembershipRole, MembershipTarget, Relation, RelationCandidateId,
-    ReviewState, Story, StoryId, StoryMembership,
+    MembershipCandidateId, MembershipRole, MembershipTarget, Motif, MotifCandidateId, Relation,
+    RelationCandidateId, ReviewState, Story, StoryId, StoryMembership,
 };
 use nie_storage::{
     EntityCandidateRecord, EntityRecord, HypothesisRecord, MembershipCandidateRecord,
-    RelationCandidateRecord, RelationRecord,
+    MotifCandidateRecord, MotifRecord, RelationCandidateRecord, RelationRecord,
 };
 
 use crate::entities::ExtractionReport;
@@ -622,5 +622,37 @@ impl Workspace {
         judgement: &HumanJudgement,
     ) -> Result<(), WorkspaceError> {
         self.judgement_write(|app| app.reject_relation_candidate(candidate, judgement))
+    }
+
+    /// Motif candidates with judging context (DEC-024). Read-only.
+    pub fn motif_candidates(
+        &self,
+        state: Option<ReviewState>,
+    ) -> Result<Vec<MotifCandidateRecord>, WorkspaceError> {
+        Ok(self.lock().app.motif_candidates(state)?)
+    }
+
+    /// Accepted motifs with occurrence counts (DEC-024). Read-only.
+    pub fn motifs(&self) -> Result<Vec<MotifRecord>, WorkspaceError> {
+        Ok(self.lock().app.motifs()?)
+    }
+
+    /// Accept a motif candidate, optionally editing its label.
+    pub fn accept_motif_candidate(
+        &self,
+        candidate: MotifCandidateId,
+        label: Option<String>,
+        judgement: &HumanJudgement,
+    ) -> Result<Motif, WorkspaceError> {
+        self.judgement_write(|app| app.accept_motif_candidate(candidate, label, judgement))
+    }
+
+    /// Reject a motif candidate: the label does not resurface as a motif.
+    pub fn reject_motif_candidate(
+        &self,
+        candidate: MotifCandidateId,
+        judgement: &HumanJudgement,
+    ) -> Result<(), WorkspaceError> {
+        self.judgement_write(|app| app.reject_motif_candidate(candidate, judgement))
     }
 }

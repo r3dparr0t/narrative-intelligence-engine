@@ -27,6 +27,15 @@
 //! increment per (new-document token, predecessor containing it); there
 //! is no all-pairs comparison.
 
+mod motif;
+
+pub use motif::{
+    motif_label_key, propose_motif_candidates, MotifBlock, MotifDocument, MotifOccurrence,
+    MotifProposal, MotifScan, MOTIF_MAX_CANDIDATES, MOTIF_MAX_OCCURRENCES_STORED,
+    MOTIF_MAX_TOKENS_PER_DOCUMENT, MOTIF_MIN_DOCUMENTS, MOTIF_NGRAM_MAX, MOTIF_NGRAM_MIN,
+    MOTIF_RULE,
+};
+
 use std::collections::{HashMap, HashSet};
 
 use nie_domain::{

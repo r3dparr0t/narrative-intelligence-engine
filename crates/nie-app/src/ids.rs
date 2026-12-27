@@ -1,6 +1,6 @@
 use nie_domain::{
-    DocumentId, EntityId, JudgementId, MembershipId, RelationId, RevisionId, SourceRootId, StoryId,
-    StoryLinkId,
+    DocumentId, EntityId, JudgementId, MembershipId, MotifId, RelationId, RevisionId, SourceRootId,
+    StoryId, StoryLinkId,
 };
 use nie_ingest::IdGenerator;
 use uuid::Uuid;
@@ -32,6 +32,10 @@ pub trait AppIds: IdGenerator + Send {
     /// A new `RelationId`.
     fn relation_id(&mut self) -> RelationId {
         RelationId::from_uuid(Uuid::new_v4())
+    }
+    /// A new `MotifId`.
+    fn motif_id(&mut self) -> MotifId {
+        MotifId::from_uuid(Uuid::new_v4())
     }
 
     /// This id source as the plain generator the identity step takes. (Trait-object upcasting

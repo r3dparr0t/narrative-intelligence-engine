@@ -316,3 +316,36 @@ fn the_page_has_an_entities_section() {
         );
     }
 }
+
+#[test]
+fn the_page_has_a_motifs_section() {
+    // Motif candidates (DEC-024) share the entities card and its
+    // extraction: a bilingual queue with basis words, occurrence
+    // evidence, an editable label, lockable controls, and the
+    // accepted motifs list.
+    for id in ["motifs-list", "motifs-status", "accepted-motifs-list"] {
+        assert!(
+            PAGE.contains(&format!("id=\"{id}\"")),
+            "the page has no #{id}"
+        );
+    }
+    for endpoint in ["/api/motif-candidates", "/api/motifs"] {
+        assert!(PAGE.contains(endpoint), "the page never calls {endpoint}");
+    }
+    for key in [
+        "motif_candidates",
+        "motifs_empty",
+        "motif_occurrences",
+        "motif_basis_recurrence",
+        "motif_basis_model",
+        "motif_basis_frontmatter",
+        "motif_accept",
+        "motif_reject",
+        "accepted_motifs",
+        "entity_source_recurrence",
+        "error_unknown_motif_candidate",
+        "error_motif_conflict",
+    ] {
+        assert!(PAGE.contains(&format!("\"{key}\"")), "no catalog key {key}");
+    }
+}

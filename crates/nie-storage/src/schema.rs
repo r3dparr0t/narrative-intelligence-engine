@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::StoreError;
 
 /// The schema version this build writes and understands (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// Version 1. Strict tables, foreign keys on, one live document per path, one revision per
 /// (document, hash). Blobs live outside the database, named by `content_hash`.
@@ -402,5 +402,82 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
         transaction.execute_batch("PRAGMA user_version = 5;")?;
         transaction.commit()?;
     }
+    if found < 6 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(V6)?;
+        transaction.execute_batch("PRAGMA user_version = 6;")?;
+        transaction.commit()?;
+    }
     Ok(())
 }
+
+/// Version 6. Motif candidates (DEC-024, DATA_MODEL §6): recurrence
+/// statistics, a frontmatter motif key, or a model propose a motif with
+/// exact occurrence evidence; only a recorded human judgement creates
+/// a `motif` row. The resurface key is the normalized label: a rejected
+/// label never resurfaces and gains no occurrences, an accepted motif
+/// absorbs new occurrences. `basis_json` records which signals
+/// proposed it (recurrence counts and score, model name, frontmatter)
+/// and merges as signals accumulate. `entity_name_key` is the label in
+/// the entity identity key space, so an accepted entity of kind
+/// `motif` and an accepted motif of the same name cannot both be
+/// created. Judgements are append-only, beside the earlier judgement
+/// tables in shape. Evidence spans are raw byte offsets into the named
+/// revision; the quoted text is the exact decoded fragment of that span.
+const V6: &str = "
+CREATE TABLE motif (
+    motif_id         TEXT PRIMARY KEY,
+    canonical_label  TEXT NOT NULL,
+    normalized_label TEXT NOT NULL UNIQUE,
+    created_at       INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE motif_candidate (
+    candidate_id     INTEGER PRIMARY KEY,
+    label            TEXT NOT NULL,
+    normalized_label TEXT NOT NULL UNIQUE,
+    entity_name_key  TEXT NOT NULL,
+    basis_json       TEXT NOT NULL,
+    document_count   INTEGER NOT NULL CHECK (document_count >= 0),
+    occurrence_total INTEGER NOT NULL CHECK (occurrence_total >= 0),
+    review_state     TEXT NOT NULL CHECK (review_state IN
+                         ('unreviewed', 'accepted', 'rejected', 'needs_more_evidence')),
+    motif_id         TEXT REFERENCES motif (motif_id),
+    created_at       INTEGER NOT NULL,
+    CHECK ((review_state = 'accepted') = (motif_id IS NOT NULL))
+) STRICT;
+CREATE INDEX motif_candidate_state ON motif_candidate (review_state, candidate_id);
+
+CREATE TABLE motif_occurrence (
+    occurrence_id INTEGER PRIMARY KEY,
+    candidate_id  INTEGER NOT NULL REFERENCES motif_candidate (candidate_id),
+    document_id   TEXT NOT NULL REFERENCES document (document_id),
+    revision_id   TEXT NOT NULL REFERENCES revision (revision_id),
+    block_id      INTEGER REFERENCES parsed_block (block_id),
+    raw_start     INTEGER NOT NULL CHECK (raw_start >= 0),
+    raw_end       INTEGER NOT NULL CHECK (raw_end > raw_start),
+    surface_form  TEXT NOT NULL,
+    evidence_text TEXT NOT NULL,
+    source        TEXT NOT NULL CHECK (source IN ('recurrence', 'frontmatter', 'model')),
+    created_at    INTEGER NOT NULL,
+    UNIQUE (candidate_id, revision_id, raw_start, raw_end, source)
+) STRICT;
+CREATE INDEX motif_occurrence_candidate ON motif_occurrence (candidate_id, occurrence_id);
+
+CREATE TABLE motif_candidate_judgement (
+    judgement_id            TEXT PRIMARY KEY,
+    candidate_id            INTEGER NOT NULL
+                                REFERENCES motif_candidate (candidate_id),
+    decision                TEXT NOT NULL CHECK (decision IN ('accept', 'reject')),
+    label                   TEXT,
+    motif_id                TEXT REFERENCES motif (motif_id),
+    decided_by              TEXT NOT NULL,
+    reason                  TEXT,
+    supersedes_judgement_id TEXT REFERENCES motif_candidate_judgement (judgement_id),
+    created_at              INTEGER NOT NULL,
+    CHECK ((decision = 'accept') = (label IS NOT NULL)),
+    CHECK ((decision = 'accept') = (motif_id IS NOT NULL))
+) STRICT;
+CREATE INDEX motif_candidate_judgement_candidate
+    ON motif_candidate_judgement (candidate_id, created_at);
+";

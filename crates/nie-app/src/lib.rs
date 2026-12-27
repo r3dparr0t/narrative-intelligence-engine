@@ -16,6 +16,7 @@ mod entities;
 mod ids;
 mod jobs;
 mod membership_candidates;
+mod motifs;
 mod search;
 mod settings;
 mod story;
@@ -40,14 +41,15 @@ pub use nie_domain::{
     ContinuityKind, ContinuityRank, DocumentId, DocumentLifecycle, Entity, EntityCandidateId,
     EntityCandidateJudgement, EntityId, EntityKind, HypothesisId, JudgementId,
     MembershipCandidateDecision, MembershipCandidateId, MembershipCandidateJudgement,
-    MembershipCandidateSignal, MembershipId, MembershipRole, MembershipTarget, ProposalSource,
-    Relation, RelationCandidateId, RelationCandidateJudgement, RelationId, ReviewState, Story,
-    StoryId, StoryLink, StoryLinkId, StoryLinkKind, StoryMembership,
+    MembershipCandidateSignal, MembershipId, MembershipRole, MembershipTarget, Motif,
+    MotifCandidateId, MotifCandidateJudgement, MotifId, ProposalSource, Relation,
+    RelationCandidateId, RelationCandidateJudgement, RelationId, ReviewState, Story, StoryId,
+    StoryLink, StoryLinkId, StoryLinkKind, StoryMembership,
 };
 pub use nie_storage::{
     EntityCandidateRecord, EntityRecord, HypothesisDocument, HypothesisRecord,
-    MembershipCandidateRecord, MentionRecord, RelationCandidateRecord, RelationRecord, StoreError,
-    StoredBlock,
+    MembershipCandidateRecord, MentionRecord, MotifBasis, MotifCandidateRecord, MotifRecord,
+    RecurrenceBasis, RelationCandidateRecord, RelationRecord, StoreError, StoredBlock,
 };
 
 // Re-exported so the web layer can name the job's phases without depending on the ingest crate.

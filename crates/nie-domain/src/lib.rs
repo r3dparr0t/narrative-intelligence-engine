@@ -23,6 +23,7 @@ mod entity;
 mod evidence;
 mod hash;
 mod ids;
+mod motif;
 mod offset_map;
 mod source;
 mod span;
@@ -46,9 +47,10 @@ pub use evidence::{EvidenceError, EvidenceFragments};
 pub use hash::{ContentHash, ContentHasher, HashAlgo};
 pub use ids::{
     BlockId, DocumentId, EntityCandidateId, EntityId, HypothesisId, JudgementId,
-    MembershipCandidateId, MembershipId, RelationCandidateId, RelationId, RevisionId, SourceRootId,
-    StoryId, StoryLinkId,
+    MembershipCandidateId, MembershipId, MotifCandidateId, MotifId, RelationCandidateId,
+    RelationId, RevisionId, SourceRootId, StoryId, StoryLinkId,
 };
+pub use motif::{Motif, MotifCandidateJudgement};
 pub use offset_map::{Fidelity, MappedSource, OffsetMap, OffsetMapError, SegmentSpec};
 pub use source::{DecodeError, DecodeFailure, DecodedSource, RawSource};
 pub use span::{Decoded, DecodedSpan, Derived, DerivedSpan, Raw, RawSpan, Space, Span, SpanError};

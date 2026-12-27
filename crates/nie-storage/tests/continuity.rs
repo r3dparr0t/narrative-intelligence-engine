@@ -90,7 +90,11 @@ fn a_v2_database_upgrades_in_place_and_judgements_work() {
     {
         let conn = rusqlite::Connection::open(data.join(DATABASE_FILE)).unwrap();
         conn.execute_batch(
-            "DROP TABLE relation_candidate_judgement;
+            "DROP TABLE motif_candidate_judgement;
+             DROP TABLE motif_occurrence;
+             DROP TABLE motif_candidate;
+             DROP TABLE motif;
+             DROP TABLE relation_candidate_judgement;
              DROP TABLE relation_evidence;
              DROP TABLE relation_candidate;
              DROP TABLE relation;
@@ -109,7 +113,7 @@ fn a_v2_database_upgrades_in_place_and_judgements_work() {
     // Reopening migrates to v3 without losing the hypothesis.
     let mut store = Store::open(&data, &[]).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 5);
+    assert_eq!(SCHEMA_VERSION, 6);
     let pending = store
         .hypothesis_records(Some(root), Some(ReviewState::Unreviewed))
         .unwrap();

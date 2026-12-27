@@ -454,7 +454,7 @@ impl Store {
         Ok(counts)
     }
 
-    fn mentions_of(
+    pub(crate) fn mentions_of(
         &self,
         table: &str,
         candidate_id: i64,
@@ -825,6 +825,22 @@ impl Store {
                     "an entity named {name} of kind {} already exists",
                     kind.as_str()
                 )));
+            }
+            if kind == EntityKind::Motif {
+                let motif_clash: Option<i64> = tx
+                    .query_row(
+                        "SELECT 1 FROM motif_candidate c
+                         JOIN motif m ON m.motif_id = c.motif_id
+                         WHERE c.entity_name_key = ?1",
+                        [&normalized],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if motif_clash.is_some() {
+                    return Err(invalid(format!(
+                        "{name} is already accepted as a motif (DEC-024)"
+                    )));
+                }
             }
             tx.execute(
                 "INSERT INTO entity (entity_id, canonical_label, normalized_name, kind, created_at)

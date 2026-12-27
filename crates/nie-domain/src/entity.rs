@@ -43,7 +43,9 @@ pub enum EntityKind {
     Event,
     /// A concept.
     Concept,
-    /// A motif named as an entity (motif candidates are a later step).
+    /// A motif named as an entity. Motif candidates proper are their
+    /// own records (DEC-024); this kind remains for a name the author
+    /// judges an entity of motif kind.
     Motif,
     /// A document's world or setting as a whole.
     DocumentWorld,
@@ -100,6 +102,8 @@ pub enum ProposalSource {
     Frontmatter,
     /// A model proposed it, with evidence the source had to confirm.
     Model,
+    /// A phrase recurred across documents (motif candidates, DEC-024).
+    Recurrence,
 }
 
 impl ProposalSource {
@@ -109,6 +113,7 @@ impl ProposalSource {
             ProposalSource::Wikilink => "wikilink",
             ProposalSource::Frontmatter => "frontmatter",
             ProposalSource::Model => "model",
+            ProposalSource::Recurrence => "recurrence",
         }
     }
 
@@ -118,6 +123,7 @@ impl ProposalSource {
             "wikilink" => Some(ProposalSource::Wikilink),
             "frontmatter" => Some(ProposalSource::Frontmatter),
             "model" => Some(ProposalSource::Model),
+            "recurrence" => Some(ProposalSource::Recurrence),
             _ => None,
         }
     }

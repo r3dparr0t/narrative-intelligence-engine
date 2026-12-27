@@ -199,3 +199,33 @@ impl fmt::Display for RelationCandidateId {
         write!(f, "{}", self.0)
     }
 }
+
+id_type!(
+    /// Stable identity of an accepted motif (DEC-024). Assigned when a human
+    /// accepts a candidate; the label is a display handle, not the identity.
+    MotifId
+);
+
+/// Identity of one stored motif candidate. Storage owns the numbering,
+/// like [`EntityCandidateId`]: a candidate is proposed by extraction,
+/// not minted by the domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MotifCandidateId(i64);
+
+impl MotifCandidateId {
+    /// Wrap a stored candidate number; candidate numbers start at 1.
+    pub fn from_stored(number: i64) -> Option<Self> {
+        (number >= 1).then_some(Self(number))
+    }
+
+    /// The stored candidate number.
+    pub fn as_stored(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for MotifCandidateId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}

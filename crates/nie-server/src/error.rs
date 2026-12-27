@@ -97,6 +97,12 @@ impl From<WorkspaceError> for ApiError {
             WorkspaceError::App(AppError::Store(StoreError::InvalidEntityOperation(_))) => {
                 Self::new(StatusCode::CONFLICT, "entity_conflict", message)
             }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownMotifCandidate(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_motif_candidate", message)
+            }
+            WorkspaceError::App(AppError::Store(StoreError::InvalidMotifOperation(_))) => {
+                Self::new(StatusCode::CONFLICT, "motif_conflict", message)
+            }
             WorkspaceError::App(AppError::Entity(_)) => Self {
                 status: StatusCode::BAD_REQUEST,
                 code: "invalid",

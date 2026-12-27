@@ -317,6 +317,7 @@ Suggested records:
 - `pattern_evidence`.
 
 A pattern candidate should state its detection basis: repeated phrase, semantic cluster, parallel scene structure, recurring object, role inversion, mirrored event, or another explicit pattern type.
+Implemented (DEC-024, proposed) as schema v6: `motif`, `motif_candidate` (with its merged detection basis: recurrence counts and score, model name, frontmatter flag), `motif_occurrence` (exact fragments with provenance, stored ones capped, total recorded) and `motif_candidate_judgement`. Recurrence is distinctive normalized phrases (n = 2..4) in at least two documents and not most of the vault; frontmatter motif keys and validated model proposals merge on the normalized label; only a recorded human judgement accepts, and a rejected label does not resurface. Semantic clusters and structural patterns are not implemented.
 
 ## 7. Contradictions and unreliable narration
 

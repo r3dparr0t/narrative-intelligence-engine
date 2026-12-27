@@ -1,4 +1,4 @@
-//! Entity and relation candidate extraction (DEC-023).
+//! Entity, relation and motif candidate extraction (DEC-023, DEC-024).
 //!
 //! Deterministic signals first, model second, candidates only:
 //!
@@ -11,7 +11,11 @@
 //!   exact substring of a source block, or whose name does not appear
 //!   exactly in its evidence, is discarded and counted, never stored.
 //!   A relation's evidence must contain both names exactly.
-//!   Co-occurrence alone proposes no relation.
+//!   Co-occurrence alone proposes no relation;
+//! * motif candidates (DEC-024): distinctive phrases recurring across
+//!   documents (nie-analysis), frontmatter motif keys, and model motif
+//!   proposals whose evidence quote is exact. A model entity of kind
+//!   `motif` is routed to the motif queue, not queued twice.
 //!
 //! Nothing is accepted here. Acceptance is a recorded human judgement
 //! (DEC-019 pattern); a rejected name or relation does not resurface.
@@ -23,7 +27,9 @@
 
 use std::time::Duration;
 
-use nie_analysis::name_key;
+use nie_analysis::{
+    motif_label_key, name_key, propose_motif_candidates, MotifBlock, MotifDocument,
+};
 use nie_domain::{
     BlockId, BlockKind, CandidateDecision, DecodedSource, DocumentId, DocumentLifecycle, Entity,
     EntityCandidateId, EntityKind, ProposalSource, Relation, RelationCandidateId, ReviewState,
@@ -31,8 +37,9 @@ use nie_domain::{
 };
 use nie_ollama::{generate, OllamaError, Timeouts};
 use nie_storage::{
-    EntityCandidateRecord, EntityRecord, NewEntityCandidate, NewMention, NewRelationCandidate,
-    ProposalCounts, RelationCandidateRecord, RelationRecord, StoredBlock, StoredDocument,
+    EntityCandidateRecord, EntityRecord, MotifBasis, NewEntityCandidate, NewMention,
+    NewMotifCandidate, NewRelationCandidate, ProposalCounts, RecurrenceBasis,
+    RelationCandidateRecord, RelationRecord, StoredBlock, StoredDocument,
 };
 use serde_json::Value;
 
@@ -84,6 +91,12 @@ pub struct ExtractionReport {
     pub entity_candidates_new: usize,
     /// Relation candidates newly created.
     pub relation_candidates_new: usize,
+    /// Motif candidates newly created.
+    pub motif_candidates_new: usize,
+    /// Motif occurrences newly stored.
+    pub motif_occurrences_added: usize,
+    /// Recurrence motif candidates beyond the per-run cap, not proposed.
+    pub motif_candidates_truncated: usize,
     /// Evidence mentions newly added.
     pub mentions_added: usize,
     /// Proposals suppressed by an earlier judgement.
@@ -108,6 +121,7 @@ struct DocData {
     document_id: DocumentId,
     revision_id: RevisionId,
     deterministic: Vec<NewEntityCandidate>,
+    motif_frontmatter: Vec<NewMotifCandidate>,
     model_blocks: Vec<ModelBlock>,
 }
 
@@ -183,6 +197,7 @@ fn prepare_document(app: &App, document: &StoredDocument) -> Option<DocData> {
         .blocks_of_document(document.document_id)
         .unwrap_or_default();
     let mut deterministic = Vec::new();
+    let mut motif_frontmatter: Vec<NewMotifCandidate> = Vec::new();
     let mut model_blocks = Vec::new();
     let Ok(Some(parsed)) = app
         .store()
@@ -192,6 +207,7 @@ fn prepare_document(app: &App, document: &StoredDocument) -> Option<DocData> {
             document_id: document.document_id,
             revision_id: document.active_revision,
             deterministic,
+            motif_frontmatter: Vec::new(),
             model_blocks,
         });
     };
@@ -228,6 +244,44 @@ fn prepare_document(app: &App, document: &StoredDocument) -> Option<DocData> {
         match block.kind() {
             BlockKind::Frontmatter { fields } => {
                 for field in fields {
+                    if matches!(
+                        field.key.trim().to_lowercase().as_str(),
+                        "motif" | "motifs" | "موتیف" | "موتیف‌ها"
+                    ) {
+                        for value in &field.values {
+                            let label = reference_name(&value.text);
+                            if !usable_name(&label) || !value.text.contains(&label) {
+                                continue;
+                            }
+                            motif_frontmatter.push(NewMotifCandidate {
+                                normalized_label: motif_label_key(&label),
+                                entity_name_key: name_key(&label),
+                                label: label.clone(),
+                                basis: MotifBasis {
+                                    recurrence: None,
+                                    model_name: None,
+                                    frontmatter: true,
+                                },
+                                document_count: 1,
+                                occurrence_total: 1,
+                                occurrences: vec![NewMention {
+                                    document_id: document.document_id,
+                                    revision_id: document.active_revision,
+                                    block_id: stored_block_id(
+                                        &stored_blocks,
+                                        value.span.start(),
+                                        value.span.end(),
+                                    ),
+                                    raw_start: value.span.start(),
+                                    raw_end: value.span.end(),
+                                    surface_form: label,
+                                    evidence_text: value.text.clone(),
+                                    source: ProposalSource::Frontmatter,
+                                }],
+                            });
+                        }
+                        continue;
+                    }
                     let Some(kind) = frontmatter_kind(&field.key) else {
                         continue;
                     };
@@ -303,6 +357,7 @@ fn prepare_document(app: &App, document: &StoredDocument) -> Option<DocData> {
         document_id: document.document_id,
         revision_id: document.active_revision,
         deterministic,
+        motif_frontmatter,
         model_blocks,
     })
 }
@@ -338,13 +393,16 @@ fn prompt(chunk_text: &str) -> String {
          so rely on meaning, not capitalization.\n\
          Answer with JSON only, exactly this shape:\n\
          {{\"entities\":[{{\"name\":\"...\",\"kind\":\"character|person|place|organization|object|event|concept|motif|document-world|unknown\",\"evidence\":\"...\"}}],\
-         \"relations\":[{{\"subject\":\"...\",\"predicate\":\"...\",\"object\":\"...\",\"evidence\":\"...\"}}]}}\n\
+         \"relations\":[{{\"subject\":\"...\",\"predicate\":\"...\",\"object\":\"...\",\"evidence\":\"...\"}}],\
+         \"motifs\":[{{\"label\":\"...\",\"evidence\":\"...\"}}]}}\n\
          Rules: every evidence value must be copied exactly, character for character, \
          from the text below; an entity name must appear exactly inside its evidence; \
          a relation evidence must contain both the subject and the object exactly; \
+         a motif is a recurring phrase, image or pattern, and its label is a short \
+         name for it in the language of the text; \
          the predicate is a short phrase in the language of the text; \
          do not invent names that are not in the text; \
-         if there is nothing to extract, answer {{\"entities\":[],\"relations\":[]}}.\n\
+         if there is nothing to extract, answer {{\"entities\":[],\"relations\":[],\"motifs\":[]}}.\n\
          Text:\n{chunk_text}"
     )
 }
@@ -428,6 +486,7 @@ impl App {
         // when the model part fails.
         let mut model_entities: Vec<NewEntityCandidate> = Vec::new();
         let mut model_relations: Vec<NewRelationCandidate> = Vec::new();
+        let mut model_motifs: Vec<NewMotifCandidate> = Vec::new();
         match ollama {
             None => {
                 report.model_error = Some(ExtractionModelError {
@@ -507,6 +566,24 @@ impl App {
                                 continue;
                             };
                             report.model_proposals += 1;
+                            if kind == EntityKind::Motif {
+                                // A motif is its own record (DEC-024);
+                                // queueing it as an entity too would
+                                // make the author judge it twice.
+                                model_motifs.push(NewMotifCandidate {
+                                    label: name.to_string(),
+                                    normalized_label: motif_label_key(name),
+                                    entity_name_key: name_key(name),
+                                    basis: MotifBasis {
+                                        recurrence: None,
+                                        model_name: Some(model.to_string()),
+                                        frontmatter: false,
+                                    },
+                                    document_count: 1,
+                                    occurrence_total: 1,
+                                    occurrences: vec![mention],
+                                });
+                            } else {
                             model_entities.push(NewEntityCandidate {
                                 name: name.to_string(),
                                 normalized_name: name_key(name),
@@ -515,6 +592,7 @@ impl App {
                                 model_name: Some(model.to_string()),
                                 mention,
                             });
+                        }
                         }
                         if entities.len() > MAX_PROPOSALS_PER_CHUNK {
                             report.discarded += entities.len() - MAX_PROPOSALS_PER_CHUNK;
@@ -577,16 +655,122 @@ impl App {
                         if relations.len() > MAX_PROPOSALS_PER_CHUNK {
                             report.discarded += relations.len() - MAX_PROPOSALS_PER_CHUNK;
                         }
+                        // Motifs are optional in the answer: a model
+                        // answering the older shape proposes none.
+                        let motifs = value
+                            .get("motifs")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        for item in motifs.iter().take(MAX_PROPOSALS_PER_CHUNK) {
+                            let (Some(label), Some(evidence)) =
+                                (text_field(item, "label"), text_field(item, "evidence"))
+                            else {
+                                report.discarded += 1;
+                                continue;
+                            };
+                            // The label names the pattern and need not
+                            // appear in the quote; the quote itself
+                            // must be exact source text.
+                            if !usable_name(label) || motif_label_key(label).is_empty() {
+                                report.discarded += 1;
+                                continue;
+                            }
+                            let Some(mention) = evidence_mention(document, &chunk, evidence, label)
+                            else {
+                                report.discarded += 1;
+                                continue;
+                            };
+                            report.model_proposals += 1;
+                            model_motifs.push(NewMotifCandidate {
+                                label: label.to_string(),
+                                normalized_label: motif_label_key(label),
+                                entity_name_key: name_key(label),
+                                basis: MotifBasis {
+                                    recurrence: None,
+                                    model_name: Some(model.to_string()),
+                                    frontmatter: false,
+                                },
+                                document_count: 1,
+                                occurrence_total: 1,
+                                occurrences: vec![mention],
+                            });
+                        }
+                        if motifs.len() > MAX_PROPOSALS_PER_CHUNK {
+                            report.discarded += motifs.len() - MAX_PROPOSALS_PER_CHUNK;
+                        }
                     }
                 }
             }
         }
 
-        let deterministic: Vec<NewEntityCandidate> = documents
-            .into_iter()
-            .flat_map(|document| document.deterministic)
+        // Motif recurrence over the same prepared documents
+        // (DEC-024): deterministic, explicit like the rest of
+        // extraction, never silent on ingest.
+        let motif_documents: Vec<MotifDocument> = documents
+            .iter()
+            .map(|document| MotifDocument {
+                document_id: document.document_id,
+                revision_id: document.revision_id,
+                blocks: document
+                    .model_blocks
+                    .iter()
+                    .map(|block| MotifBlock {
+                        text: block.text.clone(),
+                        raw_start: block.raw_start,
+                        block_id: block.block_id,
+                    })
+                    .collect(),
+            })
             .collect();
-        report.deterministic_proposals = deterministic.len();
+        let motif_scan = propose_motif_candidates(&motif_documents);
+        report.motif_candidates_truncated = motif_scan.truncated;
+        let mut motif_proposals: Vec<NewMotifCandidate> = motif_scan
+            .proposals
+            .into_iter()
+            .map(|proposal| NewMotifCandidate {
+                entity_name_key: name_key(&proposal.label),
+                basis: MotifBasis {
+                    recurrence: Some(RecurrenceBasis {
+                        document_count: proposal.document_count,
+                        occurrence_total: proposal.occurrence_total,
+                        score_milli: proposal.score_milli,
+                    }),
+                    model_name: None,
+                    frontmatter: false,
+                },
+                document_count: proposal.document_count,
+                occurrence_total: proposal.occurrence_total,
+                occurrences: proposal
+                    .occurrences
+                    .into_iter()
+                    .map(|occurrence| NewMention {
+                        document_id: occurrence.document_id,
+                        revision_id: occurrence.revision_id,
+                        block_id: occurrence.block_id,
+                        raw_start: occurrence.raw_start,
+                        raw_end: occurrence.raw_end,
+                        surface_form: occurrence.surface_form,
+                        evidence_text: occurrence.evidence_text,
+                        source: ProposalSource::Recurrence,
+                    })
+                    .collect(),
+                label: proposal.label,
+                normalized_label: proposal.normalized_label,
+            })
+            .collect();
+
+        let mut deterministic: Vec<NewEntityCandidate> = Vec::new();
+        for document in documents {
+            deterministic.extend(document.deterministic);
+            motif_proposals.extend(document.motif_frontmatter);
+        }
+        motif_proposals.extend(model_motifs);
+        report.deterministic_proposals = deterministic.len()
+            + motif_proposals
+                .iter()
+                .filter(|proposal| proposal.basis.frontmatter)
+                .count();
 
         let now_ms = self.now_ms();
         fn add(counts: &mut ProposalCounts, batch: ProposalCounts) {
@@ -619,6 +803,12 @@ impl App {
             .insert_relation_proposals(&model_relations, now_ms)?;
         report.relation_candidates_new = relation_counts.new_candidates;
         add(&mut counts, relation_counts);
+        let motif_counts = self
+            .store_mut()
+            .insert_motif_proposals(&motif_proposals, now_ms)?;
+        report.motif_candidates_new = motif_counts.new_candidates;
+        report.motif_occurrences_added = motif_counts.mentions_added;
+        counts.suppressed += motif_counts.suppressed;
         report.mentions_added = counts.mentions_added;
         report.suppressed = counts.suppressed;
         Ok(report)

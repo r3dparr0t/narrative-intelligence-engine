@@ -21,6 +21,7 @@ mod continuity;
 mod entities;
 mod error;
 mod membership_candidates;
+mod motifs;
 mod schema;
 mod store;
 mod story;
@@ -37,6 +38,10 @@ pub use entities::{
 };
 pub use error::{IntegrityProblem, StoreError};
 pub use membership_candidates::{MembershipCandidateRecord, NewMembershipCandidate};
+pub use motifs::{
+    MotifBasis, MotifCandidateRecord, MotifRecord, NewMotifCandidate, RecurrenceBasis,
+    MAX_STORED_OCCURRENCES,
+};
 pub use schema::SCHEMA_VERSION;
 pub use store::{
     Store, StoredDocument, StoredHypothesis, StoredObservation, StoredRevision, StoredRoot,

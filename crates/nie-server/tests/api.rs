@@ -1282,3 +1282,105 @@ async fn entity_candidates_can_be_extracted_listed_accepted_and_rejected() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["candidates"].as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn motif_candidates_can_be_extracted_listed_accepted_and_rejected() {
+    let fx = Fx::new();
+    let vault = fx.base.join("vault-motifs");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(
+        vault.join("a.md"),
+        "شب بود و سایهٔ خط‌خطی روی دیوار افتاد. ایرج چراغ را خاموش کرد.\n",
+    )
+    .unwrap();
+    fs::write(
+        vault.join("b.md"),
+        "صبح، سایهٔ خط‌خطی باز هم آنجا بود، کنار پنجرهٔ اتاق دکتر.\n",
+    )
+    .unwrap();
+    fx.call(
+        "PUT",
+        "/api/vault",
+        Some(json!({ "path": vault.to_str().unwrap() })),
+    )
+    .await;
+    fx.call("POST", "/api/job/start", None).await;
+    assert!(fx.ws.jobs().wait_idle(Duration::from_secs(30)));
+
+    // The same explicit extraction proposes motif candidates from
+    // recurrence, with no model chosen.
+    let (status, body) = fx
+        .call("POST", "/api/entities/extract", Some(json!({})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["extraction"]["motif_candidates_new"].as_u64().unwrap() >= 1,
+        "{body}"
+    );
+
+    let (status, body) = fx.call("GET", "/api/motif-candidates", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let candidates = body["candidates"].as_array().unwrap();
+    let shadow = candidates
+        .iter()
+        .find(|candidate| {
+            candidate["label"]
+                .as_str()
+                .is_some_and(|label| label.contains("سایه"))
+        })
+        .unwrap_or_else(|| panic!("no motif candidate: {body}"));
+    assert_eq!(shadow["document_count"], 2, "{body}");
+    assert!(shadow["basis"]["recurrence"].is_object(), "{body}");
+    assert_eq!(shadow["occurrences"].as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(shadow["occurrences"][0]["source"], "recurrence");
+    let shadow_id = shadow["id"].as_i64().unwrap();
+
+    // Empty labels, anonymous judgements and unknown candidates are
+    // refused with stable codes.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/motif-candidates/{shadow_id}/accept"),
+            Some(json!({ "label": "  ", "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+    let (status, body) = fx
+        .call("POST", "/api/motif-candidates/999/accept", Some(json!({})))
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_motif_candidate")
+    );
+
+    // Accept with an edited label; re-judging is a conflict; the
+    // accepted list shows the motif with its occurrences.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/motif-candidates/{shadow_id}/accept"),
+            Some(json!({ "label": "سایهٔ خط‌خطیِ دیوار", "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["motif"]["label"], "سایهٔ خط‌خطیِ دیوار");
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/motif-candidates/{shadow_id}/reject"),
+            Some(json!({ "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::CONFLICT, "motif_conflict")
+    );
+    let (status, body) = fx.call("GET", "/api/motifs", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["motifs"].as_array().unwrap().len(), 1);
+    assert_eq!(body["motifs"][0]["label"], "سایهٔ خط‌خطیِ دیوار");
+    assert_eq!(body["motifs"][0]["document_count"], 2);
+}

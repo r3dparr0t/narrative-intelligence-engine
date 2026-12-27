@@ -46,8 +46,8 @@
   #candidates-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .8rem; }
   #candidates-list .candidate-title { font-weight: 600; }
   #candidates-list .candidate-meta { font-size: .88em; opacity: .75; }
-  #entities-list, #relations-list, #accepted-entities-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .8rem; }
-  #entities-list .entity-name, #relations-list .relation-title { font-weight: 600; }
+  #entities-list, #relations-list, #accepted-entities-list, #motifs-list, #accepted-motifs-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .8rem; }
+  #entities-list .entity-name, #relations-list .relation-title, #motifs-list .motif-label, #accepted-motifs-list .motif-label { font-weight: 600; }
   .entity-meta { font-size: .88em; opacity: .75; }
   .entity-evidence { margin: .25rem 0; }
   [hidden] { display: none !important; }
@@ -133,6 +133,12 @@
     <h3 data-i18n="accepted_entities">Accepted entities</h3>
     <p id="accepted-entities-status" class="muted"></p>
     <ul id="accepted-entities-list"></ul>
+    <h3 data-i18n="motif_candidates">Motif candidates</h3>
+    <p id="motifs-status" class="muted" aria-live="polite"></p>
+    <ul id="motifs-list"></ul>
+    <h3 data-i18n="accepted_motifs">Accepted motifs</h3>
+    <p id="accepted-motifs-status" class="muted"></p>
+    <ul id="accepted-motifs-list"></ul>
   </section>
 
   <section id="review-card">
@@ -360,11 +366,11 @@ const CATALOGS = {
     "candidate_accept": "Accept as member",
     "candidate_reject": "Reject: not a member",
     "error_unknown_candidate": "That membership candidate does not exist.",
-    "entities": "Entities and relations",
-    "entities_hint": "Note links and frontmatter, and the chosen model, propose entities and relations. Every proposal carries its exact evidence from the text, and nothing is accepted without your decision; rejecting is remembered. Extraction runs only when you ask; with a model chosen, note text is sent to that Ollama.",
+    "entities": "Entities, relations and motifs",
+    "entities_hint": "Note links and frontmatter, phrases recurring across notes, and the chosen model, propose entities, relations and motifs. Every proposal carries its exact evidence from the text, and nothing is accepted without your decision; rejecting is remembered. Extraction runs only when you ask; with a model chosen, note text is sent to that Ollama.",
     "entities_extract": "Extract candidates",
     "entities_extracting": "Extracting… (a model may take a while)",
-    "entities_done": "Extraction finished: {entities} new entity candidates, {relations} new relation candidates; {discarded} model proposals were discarded for invalid evidence.",
+    "entities_done": "Extraction finished: {entities} new entity candidates, {relations} new relation candidates, {motifs} new motif candidates; {discarded} model proposals were discarded for invalid evidence.",
     "entities_empty": "No entity candidates waiting.",
     "entity_mentions": "{count} mentions",
     "entity_accept": "Accept: it is an entity",
@@ -372,6 +378,7 @@ const CATALOGS = {
     "entity_source_wikilink": "from a note link",
     "entity_source_frontmatter": "from frontmatter",
     "entity_source_model": "proposed by the model",
+    "entity_source_recurrence": "recurring phrase",
     "kind_character": "character",
     "kind_person": "person",
     "kind_place": "place",
@@ -392,6 +399,18 @@ const CATALOGS = {
     "error_unknown_entity_candidate": "That entity candidate does not exist.",
     "error_unknown_relation_candidate": "That relation candidate does not exist.",
     "error_entity_conflict": "That decision does not fit the current records.",
+    "motif_candidates": "Motif candidates",
+    "motifs_empty": "No motif candidates waiting.",
+    "motif_occurrences": "{count} occurrences in {documents} documents",
+    "motif_basis_recurrence": "recurs across notes",
+    "motif_basis_model": "proposed by the model",
+    "motif_basis_frontmatter": "named in frontmatter",
+    "motif_accept": "Accept: it is a motif",
+    "motif_reject": "Reject: not a motif",
+    "accepted_motifs": "Accepted motifs",
+    "accepted_motifs_empty": "No motifs accepted yet.",
+    "error_unknown_motif_candidate": "That motif candidate does not exist.",
+    "error_motif_conflict": "That decision does not fit the current records.",
     "error_no_model": "No model is chosen, so only deterministic candidates were extracted.",
     "error_model_unreachable": "Ollama did not answer, so only deterministic candidates were extracted.",
     "error_model_http": "Ollama refused the model (is it installed?), so only deterministic candidates were extracted.",
@@ -540,11 +559,11 @@ const CATALOGS = {
     "candidate_accept": "بپذیر: عضو است",
     "candidate_reject": "رد کن: عضو نیست",
     "error_unknown_candidate": "چنین کاندید عضویتی وجود ندارد.",
-    "entities": "موجودیت‌ها و رابطه‌ها",
-    "entities_hint": "پیوندها و فرادادهٔ یادداشت‌ها و مدل انتخاب‌شده، موجودیت و رابطه پیشنهاد می‌دهند. هر پیشنهاد شاهد دقیقش را از متن دارد و هیچ‌چیز بدون تصمیم شما پذیرفته نمی‌شود؛ رد کردن هم به یاد می‌ماند. استخراج فقط وقتی اجرا می‌شود که شما بخواهید؛ اگر مدلی انتخاب شده باشد، متن یادداشت‌ها برای همان Ollama فرستاده می‌شود.",
+    "entities": "موجودیت‌ها، رابطه‌ها و موتیف‌ها",
+    "entities_hint": "پیوندها و فرادادهٔ یادداشت‌ها، عبارت‌هایی که در چند یادداشت تکرار می‌شوند و مدل انتخاب‌شده، موجودیت، رابطه و موتیف پیشنهاد می‌دهند. هر پیشنهاد شاهد دقیقش را از متن دارد و هیچ‌چیز بدون تصمیم شما پذیرفته نمی‌شود؛ رد کردن هم به یاد می‌ماند. استخراج فقط وقتی اجرا می‌شود که شما بخواهید؛ اگر مدلی انتخاب شده باشد، متن یادداشت‌ها برای همان Ollama فرستاده می‌شود.",
     "entities_extract": "استخراج کاندیدها",
     "entities_extracting": "در حال استخراج… (مدل ممکن است کمی طول بکشد)",
-    "entities_done": "استخراج تمام شد: {entities} کاندید موجودیت و {relations} کاندید رابطهٔ تازه؛ {discarded} پیشنهاد مدل به‌خاطر شاهد نامعتبر کنار گذاشته شد.",
+    "entities_done": "استخراج تمام شد: {entities} کاندید موجودیت، {relations} کاندید رابطه و {motifs} کاندید موتیف تازه؛ {discarded} پیشنهاد مدل به‌خاطر شاهد نامعتبر کنار گذاشته شد.",
     "entities_empty": "کاندید موجودیتی منتظر تصمیم نیست.",
     "entity_mentions": "{count} اشاره",
     "entity_accept": "بپذیر: موجودیت است",
@@ -552,6 +571,7 @@ const CATALOGS = {
     "entity_source_wikilink": "از پیوند یادداشت",
     "entity_source_frontmatter": "از فراداده",
     "entity_source_model": "پیشنهاد مدل",
+    "entity_source_recurrence": "عبارت تکرارشونده",
     "kind_character": "شخصیت",
     "kind_person": "شخص",
     "kind_place": "مکان",
@@ -572,6 +592,18 @@ const CATALOGS = {
     "error_unknown_entity_candidate": "چنین کاندید موجودیتی وجود ندارد.",
     "error_unknown_relation_candidate": "چنین کاندید رابطه‌ای وجود ندارد.",
     "error_entity_conflict": "این تصمیم با ثبت‌های فعلی نمی‌خواند.",
+    "motif_candidates": "کاندیدهای موتیف",
+    "motifs_empty": "کاندید موتیفی منتظر تصمیم نیست.",
+    "motif_occurrences": "{count} بار در {documents} سند",
+    "motif_basis_recurrence": "در چند یادداشت تکرار شده",
+    "motif_basis_model": "پیشنهاد مدل",
+    "motif_basis_frontmatter": "در فراداده نام برده شده",
+    "motif_accept": "بپذیر: موتیف است",
+    "motif_reject": "رد کن: موتیف نیست",
+    "accepted_motifs": "موتیف‌های پذیرفته‌شده",
+    "accepted_motifs_empty": "هنوز موتیفی پذیرفته نشده است.",
+    "error_unknown_motif_candidate": "چنین کاندید موتیفی وجود ندارد.",
+    "error_motif_conflict": "این تصمیم با ثبت‌های فعلی نمی‌خواند.",
     "error_no_model": "مدلی انتخاب نشده است، پس فقط کاندیدهای قطعی استخراج شدند.",
     "error_model_unreachable": "Ollama پاسخ نداد، پس فقط کاندیدهای قطعی استخراج شدند.",
     "error_model_http": "Ollama مدل را نپذیرفت (نصب شده است؟)، پس فقط کاندیدهای قطعی استخراج شدند.",
@@ -592,6 +624,8 @@ let candidatesAnswer = null;  // last /api/membership-candidates answer (the pen
 let entitiesAnswer = null;    // last /api/entity-candidates answer (the pending queue)
 let relationsAnswer = null;   // last /api/relation-candidates answer (the pending queue)
 let acceptedEntitiesAnswer = null;  // last /api/entities answer
+let motifsAnswer = null;      // last /api/motif-candidates answer (the pending queue)
+let acceptedMotifsAnswer = null;  // last /api/motifs answer
 let extracting = false;       // an extraction request is in flight
 let entitiesStatusText = null;  // extraction outcome, kept across re-renders
 
@@ -1300,6 +1334,72 @@ function renderEntities() {
       acceptedList.appendChild(li);
     }
   }
+  const motifList = $("motifs-list");
+  motifList.innerHTML = "";
+  if (motifsAnswer) {
+    const candidates = motifsAnswer.candidates;
+    $("motifs-status").textContent = candidates.length === 0 ? t("motifs_empty") : "";
+    for (const candidate of candidates) {
+      const li = document.createElement("li");
+      const title = document.createElement("div");
+      const label = document.createElement("span");
+      label.className = "motif-label";
+      label.textContent = candidate.label;
+      title.appendChild(label);
+      const basis = [];
+      if (candidate.basis.recurrence) basis.push(t("motif_basis_recurrence"));
+      if (candidate.basis.model_name) basis.push(t("motif_basis_model"));
+      if (candidate.basis.frontmatter) basis.push(t("motif_basis_frontmatter"));
+      const meta = document.createElement("span");
+      meta.className = "entity-meta";
+      meta.textContent = " · " + basis.join(lang === "fa" ? "، " : ", ") + " · " +
+        t("motif_occurrences", {
+          count: num(candidate.occurrence_total),
+          documents: num(candidate.document_count),
+        });
+      title.appendChild(meta);
+      li.appendChild(title);
+      for (const occurrence of candidate.occurrences) li.appendChild(evidenceLine(occurrence));
+      const labelRow = document.createElement("div");
+      labelRow.className = "row";
+      const labelInput = document.createElement("input");
+      labelInput.type = "text";
+      labelInput.className = "grow entity-decide";
+      labelInput.value = candidate.label;
+      labelRow.appendChild(labelInput);
+      li.appendChild(labelRow);
+      li.appendChild(decideRow(async (decision, reason) => {
+        const body = {};
+        if (reason) body.reason = reason;
+        if (decision === "accept") body.label = labelInput.value.trim();
+        await api("POST", "/api/motif-candidates/" + candidate.id + "/" + decision, body);
+        await loadEntities();
+      }, t("motif_accept"), t("motif_reject")));
+      motifList.appendChild(li);
+    }
+  }
+  const acceptedMotifList = $("accepted-motifs-list");
+  acceptedMotifList.innerHTML = "";
+  if (acceptedMotifsAnswer) {
+    const motifs = acceptedMotifsAnswer.motifs;
+    $("accepted-motifs-status").textContent =
+      motifs.length === 0 ? t("accepted_motifs_empty") : "";
+    for (const motif of motifs) {
+      const li = document.createElement("li");
+      const label = document.createElement("span");
+      label.className = "motif-label";
+      label.textContent = motif.label;
+      li.appendChild(label);
+      const meta = document.createElement("span");
+      meta.className = "entity-meta";
+      meta.textContent = " · " + t("motif_occurrences", {
+        count: num(motif.occurrence_total),
+        documents: num(motif.document_count),
+      });
+      li.appendChild(meta);
+      acceptedMotifList.appendChild(li);
+    }
+  }
   if (state) {
     document.querySelectorAll(".entity-decide")
       .forEach((el) => { el.disabled = state.locked || extracting; });
@@ -1311,6 +1411,8 @@ async function loadEntities() {
   entitiesAnswer = await api("GET", "/api/entity-candidates");
   relationsAnswer = await api("GET", "/api/relation-candidates");
   acceptedEntitiesAnswer = await api("GET", "/api/entities");
+  motifsAnswer = await api("GET", "/api/motif-candidates");
+  acceptedMotifsAnswer = await api("GET", "/api/motifs");
   renderEntities();
 }
 $("entities-extract-button").addEventListener("click", () => act(async () => {
@@ -1324,6 +1426,7 @@ $("entities-extract-button").addEventListener("click", () => act(async () => {
     let status = t("entities_done", {
       entities: num(report.entity_candidates_new),
       relations: num(report.relation_candidates_new),
+      motifs: num(report.motif_candidates_new),
       discarded: num(report.discarded),
     });
     if (report.model_error) {

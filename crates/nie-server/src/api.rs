@@ -85,6 +85,16 @@ pub fn router(state: AppState) -> Router {
         .route("/api/entities", get(get_entities))
         .route("/api/entities/extract", post(post_extract_entities))
         .route("/api/relations", get(get_relations))
+        .route("/api/motif-candidates", get(get_motif_candidates))
+        .route(
+            "/api/motif-candidates/:id/accept",
+            post(post_motif_candidate_accept),
+        )
+        .route(
+            "/api/motif-candidates/:id/reject",
+            post(post_motif_candidate_reject),
+        )
+        .route("/api/motifs", get(get_motifs))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -1102,6 +1112,9 @@ async fn post_extract_entities(State(app): State<AppState>) -> Result<Json<Value
             "malformed_chunks": report.malformed_chunks,
             "entity_candidates_new": report.entity_candidates_new,
             "relation_candidates_new": report.relation_candidates_new,
+            "motif_candidates_new": report.motif_candidates_new,
+            "motif_occurrences_added": report.motif_occurrences_added,
+            "motif_candidates_truncated": report.motif_candidates_truncated,
             "mentions_added": report.mentions_added,
             "suppressed": report.suppressed,
             "model": report.model,
@@ -1238,5 +1251,129 @@ async fn post_relation_candidate_reject(
     let judgement = judgement_from(&map)?;
     app.workspace()
         .reject_relation_candidate(candidate, &judgement)?;
+    Ok(Json(json!({ "rejected": candidate.as_stored() })))
+}
+
+// ---- handlers: motif candidates (DEC-024) -------------------------------------------
+//
+// Recurrence, frontmatter motif keys and the chosen model propose in
+// the same extraction run; only a recorded human judgement accepts.
+// Listing answers any time; the judgement convention is the story one.
+
+fn motif_candidate_json(record: &nie_app::MotifCandidateRecord) -> Value {
+    json!({
+        "id": record.id.as_stored(),
+        "label": record.label,
+        "basis": {
+            "recurrence": record.basis.recurrence.map(|basis| json!({
+                "document_count": basis.document_count,
+                "occurrence_total": basis.occurrence_total,
+                "score_milli": basis.score_milli,
+            })),
+            "model_name": record.basis.model_name,
+            "frontmatter": record.basis.frontmatter,
+        },
+        "document_count": record.document_count,
+        "occurrence_total": record.occurrence_total,
+        "review_state": record.review_state.as_str(),
+        "motif_id": record.motif_id.map(|id| id.as_uuid().to_string()),
+        "created_at_ms": record.created_at_ms,
+        "occurrence_count": record.occurrences.len(),
+        "occurrences": record.occurrences.iter().map(mention_json).collect::<Vec<_>>(),
+        "judgements": record.judgements.iter().map(|judgement| json!({
+            "id": judgement.id().as_uuid().to_string(),
+            "decision": judgement.decision().as_str(),
+            "label": judgement.label(),
+            "motif_id": judgement.motif_id().map(|id| id.as_uuid().to_string()),
+            "decided_by": judgement.decided_by(),
+            "reason": judgement.reason(),
+            "supersedes": judgement.supersedes().map(|id| id.as_uuid().to_string()),
+            "created_at_ms": judgement.created_at_ms(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+async fn get_motif_candidates(
+    State(app): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let candidates = app
+        .workspace()
+        .motif_candidates(review_state_from(&query)?)?;
+    Ok(Json(json!({
+        "candidates": candidates.iter().map(motif_candidate_json).collect::<Vec<_>>(),
+    })))
+}
+
+async fn get_motifs(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let motifs = app.workspace().motifs()?;
+    Ok(Json(json!({
+        "motifs": motifs.iter().map(|record| json!({
+            "id": record.motif.id().as_uuid().to_string(),
+            "label": record.motif.label(),
+            "occurrence_count": record.occurrence_count,
+            "occurrence_total": record.occurrence_total,
+            "document_count": record.document_count,
+            "created_at_ms": record.created_at_ms,
+        })).collect::<Vec<_>>(),
+    })))
+}
+
+fn motif_candidate_id_from(text: &str) -> Result<nie_app::MotifCandidateId, ApiError> {
+    text.parse::<i64>()
+        .ok()
+        .and_then(nie_app::MotifCandidateId::from_stored)
+        .ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{text}` is not a motif candidate id"),
+            field: Some("candidate_id"),
+        })
+}
+
+async fn post_motif_candidate_accept(
+    State(app): State<AppState>,
+    axum::extract::Path(candidate_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let candidate = motif_candidate_id_from(&candidate_id)?;
+    let map = judgement_map(body)?;
+    // The label may be edited at accept time; the proposed label when
+    // the caller does not edit, never an empty one.
+    let label = match map.get("label") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(label)) if !label.trim().is_empty() => Some(label.clone()),
+        Some(Value::String(_)) => {
+            return Err(ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: "the label must not be empty".to_string(),
+                field: Some("label"),
+            })
+        }
+        Some(_) => return Err(ApiError::bad_request("`label` must be text")),
+    };
+    let judgement = judgement_from(&map)?;
+    let motif = app
+        .workspace()
+        .accept_motif_candidate(candidate, label, &judgement)?;
+    Ok(Json(json!({
+        "motif": {
+            "id": motif.id().as_uuid().to_string(),
+            "label": motif.label(),
+        },
+    })))
+}
+
+async fn post_motif_candidate_reject(
+    State(app): State<AppState>,
+    axum::extract::Path(candidate_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let candidate = motif_candidate_id_from(&candidate_id)?;
+    let map = judgement_map(body)?;
+    let judgement = judgement_from(&map)?;
+    app.workspace()
+        .reject_motif_candidate(candidate, &judgement)?;
     Ok(Json(json!({ "rejected": candidate.as_stored() })))
 }
