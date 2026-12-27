@@ -15,15 +15,15 @@
 //! module contains no DELETE.
 
 use nie_domain::{
-    CandidateDecision, JudgementId, Motif, MotifCandidateId, MotifCandidateJudgement, MotifId,
-    ReviewState,
+    CandidateDecision, DocumentId, JudgementId, Motif, MotifCandidateId, MotifCandidateJudgement,
+    MotifId, ReviewState,
 };
 use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
 use crate::entities::{MentionRecord, NewMention, ProposalCounts};
 use crate::error::StoreError;
-use crate::store::{corrupt, Store};
+use crate::store::{corrupt, doc_from, Store};
 use crate::story::{judgement_from, judgement_text, review_from, review_text};
 
 fn invalid(message: String) -> StoreError {
@@ -185,6 +185,20 @@ pub struct MotifRecord {
     pub document_count: usize,
     /// When it was accepted (Unix ms).
     pub created_at_ms: i64,
+}
+
+/// An accepted motif occurring in one live document's active revision
+/// (DEC-027), the motif twin of `EntityPresenceRecord`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MotifPresenceRecord {
+    /// The motif.
+    pub motif_id: MotifId,
+    /// Its current label.
+    pub label: String,
+    /// The document it occurs in.
+    pub document_id: DocumentId,
+    /// Stored occurrences in that document's active revision.
+    pub occurrence_count: usize,
 }
 
 fn motif_text(id: MotifId) -> String {
@@ -471,6 +485,45 @@ impl Store {
                 occurrence_total: usize::try_from(total).unwrap_or(0),
                 document_count: usize::try_from(documents).unwrap_or(0),
                 created_at_ms: at,
+            });
+        }
+        Ok(records)
+    }
+
+    /// Every accepted motif's presence in live documents' active
+    /// revisions (DEC-027), label order. Occurrences naming a
+    /// superseded revision, or a tombstoned document, are stale
+    /// evidence and do not appear. Stored occurrences are capped
+    /// (DEC-024), so a document whose occurrences were all beyond the
+    /// cap does not appear either — a known limit, in DEC-027.
+    pub fn motif_presence(&self) -> Result<Vec<MotifPresenceRecord>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT m.motif_id, m.canonical_label, o.document_id, COUNT(*)
+             FROM motif m
+             JOIN motif_candidate c ON c.motif_id = m.motif_id
+             JOIN motif_occurrence o ON o.candidate_id = c.candidate_id
+             JOIN document d ON d.document_id = o.document_id
+                  AND d.active_revision_id = o.revision_id
+                  AND d.state = 'live'
+             GROUP BY m.motif_id, o.document_id
+             ORDER BY m.canonical_label, m.motif_id, o.document_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (id, label, document, occurrences) = row?;
+            records.push(MotifPresenceRecord {
+                motif_id: motif_from(&id)?,
+                label,
+                document_id: doc_from(&document)?,
+                occurrence_count: usize::try_from(occurrences).unwrap_or(0),
             });
         }
         Ok(records)

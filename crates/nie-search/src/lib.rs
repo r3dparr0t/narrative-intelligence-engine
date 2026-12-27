@@ -74,7 +74,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::ops::Range;
 
-use nie_domain::{DecodedSource, DocumentId, MembershipRole, OffsetMapError, RevisionId, StoryId};
+use nie_domain::{
+    DecodedSource, DocumentId, EntityId, EntityKind, MembershipRole, MotifId, OffsetMapError,
+    RevisionId, StoryId,
+};
 
 /// How faithfully a match's fragment reproduces its source (contract §4).
 pub use nie_domain::Fidelity;
@@ -159,6 +162,35 @@ pub struct HitStory {
     pub via_block: bool,
 }
 
+/// An accepted entity present in a hit document's active revision
+/// (DEC-027): «ایرج (شخصیت)». Filled by the composition root, which
+/// reads mentions fresh at search time; backends leave it empty.
+/// Only mentions naming the document's active revision count — stale
+/// evidence neither includes nor annotates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HitEntity {
+    /// The entity's identity.
+    pub entity_id: EntityId,
+    /// The entity's current label.
+    pub label: String,
+    /// The registered kind the author accepted it under.
+    pub kind: EntityKind,
+    /// Mentions in the document's active revision.
+    pub mention_count: usize,
+}
+
+/// An accepted motif occurring in a hit document's active revision
+/// (DEC-027), filled like [`HitEntity`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HitMotif {
+    /// The motif's identity.
+    pub motif_id: MotifId,
+    /// The motif's current label.
+    pub label: String,
+    /// Stored occurrences in the document's active revision.
+    pub occurrence_count: usize,
+}
+
 /// One document that matched, with its score broken into its parts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchHit {
@@ -192,6 +224,12 @@ pub struct SearchHit {
     /// Current story memberships of the document (DEC-021), filled by the
     /// composition root after searching; empty from the backend itself.
     pub stories: Vec<HitStory>,
+    /// Accepted entities present in the document's active revision
+    /// (DEC-027), filled by the composition root; empty from the backend.
+    pub entities: Vec<HitEntity>,
+    /// Accepted motifs occurring in the document's active revision
+    /// (DEC-027), filled by the composition root; empty from the backend.
+    pub motifs: Vec<HitMotif>,
 }
 
 /// The answer to one query.
@@ -701,6 +739,8 @@ impl SearchBackend for InvertedIndex {
                     matches: selected,
                     match_count,
                     stories: Vec::new(),
+                    entities: Vec::new(),
+                    motifs: Vec::new(),
                 }
             })
             .collect();

@@ -107,6 +107,8 @@
       <select id="search-mode-select" data-i18n-title="search_mode"></select>
       <select id="search-story-select" data-i18n-title="search_story_filter"></select>
       <select id="search-role-select" data-i18n-title="search_role_filter"></select>
+      <select id="search-entity-select" data-i18n-title="search_entity_filter"></select>
+      <select id="search-motif-select" data-i18n-title="search_motif_filter"></select>
       <button id="search-button" type="button" class="primary" data-i18n="search_button">Search</button>
     </div>
     <p id="search-status" class="muted" aria-live="polite"></p>
@@ -349,6 +351,16 @@ const CATALOGS = {
     "search_role_filter": "Limit to a role",
     "search_all_stories": "All stories",
     "search_all_roles": "All roles",
+    "search_entity_filter": "Limit to an entity",
+    "search_motif_filter": "Limit to a motif",
+    "search_all_entities": "All entities",
+    "search_all_motifs": "All motifs",
+    "search_no_entities": "No accepted entities yet",
+    "search_no_motifs": "No accepted motifs yet",
+    "hit_entity": "{label} ({kind})",
+    "hit_motif": "motif: {label}",
+    "error_unknown_entity": "That entity does not exist.",
+    "error_unknown_motif": "That motif does not exist.",
     "search_mode": "Search mode",
     "search_mode_lexical": "By words",
     "search_mode_semantic": "By meaning",
@@ -577,6 +589,16 @@ const CATALOGS = {
     "search_role_filter": "محدود به یک نقش",
     "search_all_stories": "همهٔ داستان‌ها",
     "search_all_roles": "همهٔ نقش‌ها",
+    "search_entity_filter": "محدود به یک موجودیت",
+    "search_motif_filter": "محدود به یک موتیف",
+    "search_all_entities": "همهٔ موجودیت‌ها",
+    "search_all_motifs": "همهٔ موتیف‌ها",
+    "search_no_entities": "هنوز موجودیت پذیرفته‌شده‌ای نیست",
+    "search_no_motifs": "هنوز موتیف پذیرفته‌شده‌ای نیست",
+    "hit_entity": "{label} ({kind})",
+    "hit_motif": "موتیف: {label}",
+    "error_unknown_entity": "چنین موجودیتی وجود ندارد.",
+    "error_unknown_motif": "چنین موتیفی وجود ندارد.",
     "search_mode": "شیوهٔ جست‌وجو",
     "search_mode_lexical": "واژگانی",
     "search_mode_semantic": "معنایی",
@@ -707,6 +729,8 @@ let folderHere = null;     // folder browser: {path, parent, home, folders}
 let searchAnswer = null;   // last /api/search answer, kept across language switches
 let searchStoryId = "";    // story filter selection ("" = all stories), survives language switches
 let searchRole = "";       // role filter selection ("" = all roles)
+let searchEntityId = "";   // entity filter selection ("" = all entities, DEC-027)
+let searchMotifId = "";    // motif filter selection ("" = all motifs, DEC-027)
 let searchMode = "lexical"; // ranking mode: lexical, semantic or hybrid (DEC-025)
 let semanticStatus = null;  // last /api/search/index answer
 let indexing = false;       // a semantic indexing request is in flight
@@ -1198,6 +1222,19 @@ function renderSearch() {
         { label: story.label, role: t("role_" + story.role) });
       li.appendChild(line);
     }
+    for (const entity of hit.entities || []) {
+      const line = document.createElement("div");
+      line.className = "hit-story";
+      line.textContent = t("hit_entity",
+        { label: entity.label, kind: t("kind_" + entity.kind) });
+      li.appendChild(line);
+    }
+    for (const motif of hit.motifs || []) {
+      const line = document.createElement("div");
+      line.className = "hit-story";
+      line.textContent = t("hit_motif", { label: motif.label });
+      li.appendChild(line);
+    }
     for (const match of hit.matches) li.appendChild(matchLine(match));
     list.appendChild(li);
   }
@@ -1214,6 +1251,8 @@ async function runSearch() {
   let path = "/api/search?q=" + encodeURIComponent(query) + "&mode=" + searchMode;
   if (searchStoryId) path += "&story=" + encodeURIComponent(searchStoryId);
   if (searchRole) path += "&role=" + encodeURIComponent(searchRole);
+  if (searchEntityId) path += "&entity=" + encodeURIComponent(searchEntityId);
+  if (searchMotifId) path += "&motif=" + encodeURIComponent(searchMotifId);
   searchAnswer = await api("GET", path);
   if (searchAnswer.semantic_status) {
     semanticStatus = searchAnswer.semantic_status;
@@ -1260,6 +1299,42 @@ function renderSearchFilters() {
     roleSelect.appendChild(option);
   }
   roleSelect.value = searchRole;
+  // Entity/motif dropdowns come from the accepted lists (DEC-027);
+  // with nothing accepted yet the select is disabled and says so.
+  const entitySelect = $("search-entity-select");
+  entitySelect.innerHTML = "";
+  const entities = (acceptedEntitiesAnswer && acceptedEntitiesAnswer.entities) || [];
+  const allEntities = document.createElement("option");
+  allEntities.value = "";
+  allEntities.textContent = entities.length === 0
+    ? t("search_no_entities") : t("search_all_entities");
+  entitySelect.appendChild(allEntities);
+  for (const entity of entities) {
+    const option = document.createElement("option");
+    option.value = entity.id;
+    option.textContent = entity.label + " (" + t("kind_" + entity.kind) + ")";
+    entitySelect.appendChild(option);
+  }
+  entitySelect.value = searchEntityId;
+  if (entitySelect.value !== searchEntityId) searchEntityId = entitySelect.value;
+  entitySelect.disabled = entities.length === 0;
+  const motifSelect = $("search-motif-select");
+  motifSelect.innerHTML = "";
+  const motifs = (acceptedMotifsAnswer && acceptedMotifsAnswer.motifs) || [];
+  const allMotifs = document.createElement("option");
+  allMotifs.value = "";
+  allMotifs.textContent = motifs.length === 0
+    ? t("search_no_motifs") : t("search_all_motifs");
+  motifSelect.appendChild(allMotifs);
+  for (const motif of motifs) {
+    const option = document.createElement("option");
+    option.value = motif.id;
+    option.textContent = motif.label;
+    motifSelect.appendChild(option);
+  }
+  motifSelect.value = searchMotifId;
+  if (motifSelect.value !== searchMotifId) searchMotifId = motifSelect.value;
+  motifSelect.disabled = motifs.length === 0;
 }
 $("search-mode-select").addEventListener("change", (event) => {
   searchMode = event.target.value;
@@ -1271,6 +1346,14 @@ $("search-story-select").addEventListener("change", (event) => {
 });
 $("search-role-select").addEventListener("change", (event) => {
   searchRole = event.target.value;
+  if ($("search-input").value.trim()) act(runSearch);
+});
+$("search-entity-select").addEventListener("change", (event) => {
+  searchEntityId = event.target.value;
+  if ($("search-input").value.trim()) act(runSearch);
+});
+$("search-motif-select").addEventListener("change", (event) => {
+  searchMotifId = event.target.value;
   if ($("search-input").value.trim()) act(runSearch);
 });
 $("search-button").addEventListener("click", () => act(runSearch));
@@ -1683,6 +1766,7 @@ async function loadEntities() {
   motifsAnswer = await api("GET", "/api/motif-candidates");
   acceptedMotifsAnswer = await api("GET", "/api/motifs");
   renderEntities();
+  renderSearchFilters();
 }
 $("entities-extract-button").addEventListener("click", () => act(async () => {
   extracting = true;

@@ -199,6 +199,23 @@ pub struct EntityRecord {
     pub created_at_ms: i64,
 }
 
+/// An accepted entity present in one live document's active revision
+/// (DEC-027): the search filter and annotation read this, fresh, so a
+/// mention naming an older revision neither includes nor annotates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityPresenceRecord {
+    /// The entity.
+    pub entity_id: EntityId,
+    /// Its current label.
+    pub label: String,
+    /// Its registered kind.
+    pub kind: EntityKind,
+    /// The document it is mentioned in.
+    pub document_id: DocumentId,
+    /// Mentions in that document's active revision.
+    pub mention_count: usize,
+}
+
 /// An accepted relation with its evidence count.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelationRecord {
@@ -715,6 +732,45 @@ impl Store {
                 normalized_name: normalized,
                 mention_count: usize::try_from(mentions).unwrap_or(0),
                 created_at_ms: at,
+            });
+        }
+        Ok(records)
+    }
+
+    /// Every accepted entity's presence in live documents' active
+    /// revisions (DEC-027), label order. Mentions naming a superseded
+    /// revision, or a tombstoned document, are stale evidence and do
+    /// not appear.
+    pub fn entity_presence(&self) -> Result<Vec<EntityPresenceRecord>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT e.entity_id, e.canonical_label, e.kind, m.document_id, COUNT(*)
+             FROM entity e
+             JOIN entity_candidate c ON c.entity_id = e.entity_id
+             JOIN entity_mention m ON m.candidate_id = c.candidate_id
+             JOIN document d ON d.document_id = m.document_id
+                  AND d.active_revision_id = m.revision_id
+                  AND d.state = 'live'
+             GROUP BY e.entity_id, m.document_id
+             ORDER BY e.canonical_label, e.entity_id, m.document_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (id, label, kind, document, mentions) = row?;
+            records.push(EntityPresenceRecord {
+                entity_id: entity_from(&id)?,
+                label,
+                kind: kind_from(&kind)?,
+                document_id: doc_from(&document)?,
+                mention_count: usize::try_from(mentions).unwrap_or(0),
             });
         }
         Ok(records)

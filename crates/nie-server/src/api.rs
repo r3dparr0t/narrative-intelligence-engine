@@ -566,6 +566,17 @@ fn search_json(outcome: &SearchOutcome) -> Value {
                 "role": story.role.as_str(),
                 "via_block": story.via_block,
             })).collect::<Vec<_>>(),
+            "entities": hit.entities.iter().map(|entity| json!({
+                "entity_id": entity.entity_id.as_uuid().to_string(),
+                "label": entity.label,
+                "kind": entity.kind.as_str(),
+                "mention_count": entity.mention_count,
+            })).collect::<Vec<_>>(),
+            "motifs": hit.motifs.iter().map(|motif| json!({
+                "motif_id": motif.motif_id.as_uuid().to_string(),
+                "label": motif.label,
+                "occurrence_count": motif.occurrence_count,
+            })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     })
 }
@@ -576,6 +587,12 @@ fn search_json(outcome: &SearchOutcome) -> Value {
 /// members (merge partners included) and `role=<registered role>` to that role
 /// (DEC-021); an unknown story is 404 `unknown_story`, a malformed id or an
 /// unregistered role is 400 `invalid` with the field named.
+/// `entity=<id>` and `motif=<id>` restrict to documents where that
+/// accepted entity is mentioned / that accepted motif occurs in the
+/// active revision (DEC-027); unknown ids are 404 `unknown_entity` /
+/// `unknown_motif`. All filters combine (AND) and apply before the cap
+/// in every mode; hits are annotated with the accepted entities and
+/// motifs present, filtered or not.
 /// `mode=lexical|semantic|hybrid` picks the ranking (DEC-025; lexical
 /// is the default, an unregistered mode is 400 `invalid`). Semantic
 /// and hybrid answers carry the index status; a hybrid answer whose
@@ -608,6 +625,24 @@ async fn get_search(
             field: Some("role"),
         })?),
     };
+    let entity = match query.get("entity") {
+        None => None,
+        Some(raw) => Some(nie_app::EntityId::parse(raw).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{raw}` is not an entity id"),
+            field: Some("entity"),
+        })?),
+    };
+    let motif = match query.get("motif") {
+        None => None,
+        Some(raw) => Some(nie_app::MotifId::parse(raw).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{raw}` is not a motif id"),
+            field: Some("motif"),
+        })?),
+    };
     let mode = match query.get("mode") {
         None => SearchMode::Lexical,
         Some(raw) => SearchMode::parse(raw).ok_or_else(|| ApiError {
@@ -617,9 +652,16 @@ async fn get_search(
             field: Some("mode"),
         })?,
     };
+    let filters = nie_app::SearchFilters {
+        story,
+        role,
+        entity,
+        motif,
+    };
     let workspace = app.workspace().clone();
-    let outcome =
-        tokio::task::spawn_blocking(move || workspace.search_mode(&text, mode, story, role))
+    let outcome = tokio::task::spawn_blocking(move || {
+        workspace.search_mode_filtered(&text, mode, &filters)
+    })
             .await
             .map_err(|_| {
                 ApiError::new(

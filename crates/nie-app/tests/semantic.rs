@@ -400,3 +400,52 @@ fn long_blocks_are_split_into_bounded_exact_chunks() {
         .iter()
         .all(|m| sentence.repeat(80).contains(m.fragment.trim())));
 }
+
+#[test]
+fn entity_filter_restricts_semantic_and_hybrid_search() {
+    // DEC-027: the entity filter applies in every mode, before the cap.
+    let fx = Fx::new();
+    fx.write(
+        "a.md",
+        "---\ncharacter: ایرج\n---\nسایهٔ خط‌خطی روی دیوار افتاد.\n",
+    );
+    fx.write("b.md", "سایهٔ دیگری روی دیوار افتاد.\n");
+    fx.write("c.md", "دریا آرام بود.\n");
+    fx.ingest();
+    fx.ws.extract_entities().unwrap();
+    let candidate = fx
+        .ws
+        .entity_candidates(Some(nie_app::ReviewState::Unreviewed))
+        .unwrap()
+        .into_iter()
+        .find(|candidate| candidate.name == "ایرج")
+        .expect("ایرج proposed");
+    let entity = fx
+        .ws
+        .accept_entity_candidate(
+            candidate.id,
+            None,
+            &HumanJudgement::new("منوچهر", None).unwrap(),
+        )
+        .unwrap();
+    let (address, _embedded) = fake_ollama();
+    fx.use_fake(&address);
+    fx.ws.index_embeddings().unwrap();
+
+    let filters = nie_app::SearchFilters {
+        entity: Some(entity.id()),
+        ..nie_app::SearchFilters::default()
+    };
+    for mode in [SearchMode::Semantic, SearchMode::Hybrid] {
+        let outcome = fx.ws.search_mode_filtered("سایه", mode, &filters).unwrap();
+        let paths: Vec<&str> = outcome
+            .results
+            .hits
+            .iter()
+            .map(|hit| hit.path.as_str())
+            .collect();
+        assert_eq!(paths, vec!["a.md"], "{mode:?}");
+        assert_eq!(outcome.results.hits[0].entities.len(), 1);
+        assert_eq!(outcome.results.hits[0].entities[0].label, "ایرج");
+    }
+}

@@ -9,7 +9,9 @@ use nie_storage::StoredRoot;
 
 use crate::app::{App, AppConfig, AppError, ScanPreview};
 use crate::jobs::{JobController, JobError, JobStatus};
-use crate::search::{annotate, build_index, current_key, run, story_scope, IndexKey, StoryScope};
+use crate::search::{
+    annotate, build_index, current_key, run, search_scope, IndexKey, SearchFilters, SearchScope,
+};
 use crate::semantic::{
     SearchMode, SearchOutcome, SemanticIndexReport, SemanticModelError, SemanticStatus,
 };
@@ -351,13 +353,36 @@ impl Workspace {
         story: Option<StoryId>,
         role: Option<MembershipRole>,
     ) -> Result<SearchResults, WorkspaceError> {
+        self.search_filtered_by(
+            query,
+            &SearchFilters {
+                story,
+                role,
+                ..SearchFilters::default()
+            },
+        )
+    }
+
+    /// Search restricted by any combination of story, role, accepted
+    /// entity and accepted motif (DEC-021, DEC-027); every present
+    /// filter must hold (AND) and applies before the hit cap in every
+    /// mode. Only accepted entities and motifs are filterable, and
+    /// only evidence in a document's active revision counts — stale
+    /// mentions or occurrences neither include nor annotate. Filters
+    /// and annotation are read fresh on every search; an unknown
+    /// story, entity or motif is refused.
+    pub fn search_filtered_by(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+    ) -> Result<SearchResults, WorkspaceError> {
         let vault = self
             .lock()
             .settings
             .active_vault
             .ok_or(WorkspaceError::NoActiveVault)?;
         let app = App::open(self.config.clone())?;
-        let scope = story_scope(&app, story, role)?;
+        let scope = search_scope(&app, filters)?;
         self.lexical(&app, vault, query, &scope)
     }
 
@@ -367,7 +392,7 @@ impl Workspace {
         app: &App,
         vault: SourceRootId,
         query: &str,
-        scope: &StoryScope,
+        scope: &SearchScope,
     ) -> Result<SearchResults, WorkspaceError> {
         let key = current_key(app, vault)?;
         let index = {
@@ -409,6 +434,26 @@ impl Workspace {
         story: Option<StoryId>,
         role: Option<MembershipRole>,
     ) -> Result<SearchOutcome, WorkspaceError> {
+        self.search_mode_filtered(
+            query,
+            mode,
+            &SearchFilters {
+                story,
+                role,
+                ..SearchFilters::default()
+            },
+        )
+    }
+
+    /// [`Workspace::search_mode`] with the full filter set (DEC-027):
+    /// entity and motif filters restrict semantic and hybrid search
+    /// exactly as they restrict lexical, before the hit cap.
+    pub fn search_mode_filtered(
+        &self,
+        query: &str,
+        mode: SearchMode,
+        filters: &SearchFilters,
+    ) -> Result<SearchOutcome, WorkspaceError> {
         let (vault, settings) = {
             let state = self.lock();
             let vault = state
@@ -420,13 +465,13 @@ impl Workspace {
         if mode == SearchMode::Lexical {
             return Ok(SearchOutcome {
                 mode,
-                results: self.search_filtered(query, story, role)?,
+                results: self.search_filtered_by(query, filters)?,
                 semantic_status: None,
                 model_error: None,
             });
         }
         let app = App::open(self.config.clone())?;
-        let scope = story_scope(&app, story, role)?;
+        let scope = search_scope(&app, filters)?;
         let embedding_model = settings.ollama.embedding_model.clone();
         let status = app.semantic_status(vault, embedding_model.as_deref())?;
         let mut model_error: Option<SemanticModelError> = None;

@@ -1699,3 +1699,126 @@ async fn scan_preview_classifies_without_saving_and_the_job_then_matches() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(error_code(&body), "vault_missing");
 }
+
+#[tokio::test]
+async fn search_filters_by_accepted_entity_and_motif() {
+    // DEC-027: entity=/motif= restrict search to documents with that
+    // evidence in the active revision; hits carry the annotation;
+    // unknown ids are named 404s, malformed ids 400 invalid.
+    let fx = Fx::new();
+    let vault = fx.base.join("vault-search-filters");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(
+        vault.join("a.md"),
+        "---\ncharacter: ایرج\nmotif: سایهٔ خط‌خطی\n---\nکتاب روی میز بود و سایهٔ خط‌خطی روی دیوار افتاد.\n",
+    )
+    .unwrap();
+    fs::write(vault.join("b.md"), "کتاب دیگری هم اینجاست.\n").unwrap();
+    fx.call(
+        "PUT",
+        "/api/vault",
+        Some(json!({ "path": vault.to_str().unwrap() })),
+    )
+    .await;
+    fx.call("POST", "/api/job/start", None).await;
+    assert!(fx.ws.jobs().wait_idle(Duration::from_secs(30)));
+    fx.call("POST", "/api/entities/extract", Some(json!({})))
+        .await;
+
+    let (_, body) = fx.call("GET", "/api/entity-candidates", None).await;
+    let iraj = body["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["name"] == "ایرج")
+        .unwrap()
+        .clone();
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!(
+                "/api/entity-candidates/{}/accept",
+                iraj["id"].as_i64().unwrap()
+            ),
+            Some(json!({ "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let entity_id = body["entity"]["id"].as_str().unwrap().to_string();
+
+    let (_, body) = fx.call("GET", "/api/motif-candidates", None).await;
+    let shadow = body["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| {
+            candidate["label"]
+                .as_str()
+                .is_some_and(|label| label.contains("سایه"))
+        })
+        .unwrap()
+        .clone();
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!(
+                "/api/motif-candidates/{}/accept",
+                shadow["id"].as_i64().unwrap()
+            ),
+            Some(json!({ "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let motif_id = body["motif"]["id"].as_str().unwrap().to_string();
+
+    let query = percent_encode("کتاب");
+    for path in [
+        format!("/api/search?q={query}&entity={entity_id}"),
+        format!("/api/search?q={query}&motif={motif_id}"),
+        format!("/api/search?q={query}&entity={entity_id}&motif={motif_id}"),
+    ] {
+        let (status, body) = fx.call("GET", &path, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["documents_searched"], 1, "{body}");
+        let hits = body["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 1, "{body}");
+        assert_eq!(hits[0]["path"], "a.md");
+        assert_eq!(hits[0]["entities"][0]["label"], "ایرج");
+        assert_eq!(hits[0]["entities"][0]["kind"], "character");
+        assert!(hits[0]["motifs"][0]["label"]
+            .as_str()
+            .is_some_and(|label| label.contains("سایه")));
+    }
+
+    // Unknown and malformed ids are refused, never silent empties.
+    let (status, body) = fx
+        .call(
+            "GET",
+            &format!("/api/search?q={query}&entity=00000000-0000-0000-0000-000000000099"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_entity")
+    );
+    let (status, body) = fx
+        .call(
+            "GET",
+            &format!("/api/search?q={query}&motif=00000000-0000-0000-0000-000000000099"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_motif")
+    );
+    let (status, body) = fx
+        .call("GET", &format!("/api/search?q={query}&entity=iraj"), None)
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+    assert_eq!(body["error"]["field"], "entity");
+}

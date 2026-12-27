@@ -449,3 +449,37 @@ fn the_page_has_a_scan_preview_in_the_job_card() {
         "unreadable is not named in Persian"
     );
 }
+
+#[test]
+fn the_page_has_entity_and_motif_search_filters() {
+    // DEC-027: entity and motif dropdowns in the search card, fed by
+    // the accepted lists, disabled with a hint when nothing is
+    // accepted yet; hits show the entity/motif annotation. Bilingual.
+    for id in ["search-entity-select", "search-motif-select"] {
+        assert!(
+            PAGE.contains(&format!("id=\"{id}\"")),
+            "the page has no #{id}"
+        );
+    }
+    for param in ["&entity=", "&motif="] {
+        assert!(PAGE.contains(param), "the page never sends {param}");
+    }
+    for key in [
+        "search_entity_filter",
+        "search_motif_filter",
+        "search_all_entities",
+        "search_all_motifs",
+        "search_no_entities",
+        "search_no_motifs",
+        "hit_entity",
+        "hit_motif",
+        "error_unknown_entity",
+        "error_unknown_motif",
+    ] {
+        assert!(PAGE.contains(&format!("\"{key}\"")), "no catalog key {key}");
+    }
+    for word in ["همهٔ موجودیت‌ها", "همهٔ موتیف‌ها", "محدود به یک موجودیت"]
+    {
+        assert!(PAGE.contains(word), "no Persian filter wording {word}");
+    }
+}

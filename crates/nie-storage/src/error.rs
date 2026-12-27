@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
 use nie_domain::{
-    BlockId, BlockTreeError, DocumentId, EntityCandidateId, HypothesisId, MembershipCandidateId,
-    MembershipId, MotifCandidateId, RelationCandidateId, RevisionId, SourceRootId, StoryId,
-    StoryLinkId,
+    BlockId, BlockTreeError, DocumentId, EntityCandidateId, EntityId, HypothesisId,
+    MembershipCandidateId, MembershipId, MotifCandidateId, MotifId, RelationCandidateId,
+    RevisionId, SourceRootId, StoryId, StoryLinkId,
 };
 
 use crate::blob::BlobError;
@@ -110,6 +110,13 @@ pub enum StoreError {
     /// (already accepted, the same decision recorded twice, ...).
     #[error("entity judgement refused: {0}")]
     InvalidEntityOperation(String),
+    /// An accepted entity is not in the store (DEC-027: only accepted
+    /// entities are filterable, so a candidate id is unknown here).
+    #[error("entity {0} is not in the store")]
+    UnknownEntity(EntityId),
+    /// An accepted motif is not in the store.
+    #[error("motif {0} is not in the store")]
+    UnknownMotif(MotifId),
     /// A motif candidate is not in the store.
     #[error("motif candidate {0} is not in the store")]
     UnknownMotifCandidate(MotifCandidateId),

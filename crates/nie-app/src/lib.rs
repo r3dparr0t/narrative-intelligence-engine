@@ -31,6 +31,7 @@ pub use clock::{Clock, SystemClock};
 pub use entities::{ExtractionModelError, ExtractionReport};
 pub use ids::{AppIds, RandomIds};
 pub use jobs::{ControlHandle, JobController, JobError, JobOutcome, JobState, JobStatus};
+pub use search::{SearchFilters, MAX_HIT_ANNOTATIONS};
 pub use semantic::{
     SearchMode, SearchOutcome, SemanticIndexReport, SemanticModelError, SemanticStatus,
 };
@@ -63,4 +64,7 @@ pub use nie_storage::{
 pub use nie_ingest::Phase;
 
 // Re-exported so the web layer can show search results without depending on the search crate.
-pub use nie_search::{Fidelity as SearchFidelity, HitStory, SearchHit, SearchMatch, SearchResults};
+pub use nie_search::{
+    Fidelity as SearchFidelity, HitEntity, HitMotif, HitStory, SearchHit, SearchMatch,
+    SearchResults,
+};

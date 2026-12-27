@@ -156,6 +156,8 @@ pub fn semantic_hits(
                 matches,
                 match_count,
                 stories: Vec::new(),
+                entities: Vec::new(),
+                motifs: Vec::new(),
             }
         })
         .collect();

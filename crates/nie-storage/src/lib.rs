@@ -35,14 +35,14 @@ pub use commit::{
 pub use continuity::{HypothesisDocument, HypothesisRecord};
 pub use embeddings::{NewEmbeddingChunk, StoredEmbeddingChunk};
 pub use entities::{
-    EntityCandidateRecord, EntityRecord, MentionRecord, NewEntityCandidate, NewMention,
-    NewRelationCandidate, ProposalCounts, RelationCandidateRecord, RelationRecord,
+    EntityCandidateRecord, EntityPresenceRecord, EntityRecord, MentionRecord, NewEntityCandidate,
+    NewMention, NewRelationCandidate, ProposalCounts, RelationCandidateRecord, RelationRecord,
 };
 pub use error::{IntegrityProblem, StoreError};
 pub use membership_candidates::{MembershipCandidateRecord, NewMembershipCandidate};
 pub use motifs::{
-    MotifBasis, MotifCandidateRecord, MotifRecord, NewMotifCandidate, RecurrenceBasis,
-    MAX_STORED_OCCURRENCES,
+    MotifBasis, MotifCandidateRecord, MotifPresenceRecord, MotifRecord, NewMotifCandidate,
+    RecurrenceBasis, MAX_STORED_OCCURRENCES,
 };
 pub use schema::SCHEMA_VERSION;
 pub use store::{

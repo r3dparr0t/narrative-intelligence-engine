@@ -5,17 +5,21 @@
 //! Story filtering (DEC-021) reads current memberships fresh from the store on
 //! every search and hands the backend an eligible-document set, so the cached
 //! index never carries membership state and a membership change is visible in
-//! the very next search without a restart or re-ingest.
+//! the very next search without a restart or re-ingest. Entity and motif
+//! filtering (DEC-027) works the same way over accepted entities' mentions
+//! and accepted motifs' occurrences in each document's active revision.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
 use nie_domain::{
-    BlockKind, DecodedSource, DocumentId, DocumentLifecycle, MembershipRole, MembershipTarget,
-    RevisionId, RevisionStatus, SourceRootId, StoryId, StoryLinkKind,
+    BlockKind, DecodedSource, DocumentId, DocumentLifecycle, EntityId, MembershipRole,
+    MembershipTarget, MotifId, RevisionId, RevisionStatus, SourceRootId, StoryId, StoryLinkKind,
 };
-use nie_search::{HitStory, InvertedIndex, SearchBackend, SearchDocument, SearchResults};
+use nie_search::{
+    HitEntity, HitMotif, HitStory, InvertedIndex, SearchBackend, SearchDocument, SearchResults,
+};
 use nie_storage::{StoreError, StoredDocument};
 
 use crate::app::{App, AppError};
@@ -25,7 +29,10 @@ use crate::app::{App, AppError};
 /// changes the key, so a stale index is never served.
 pub(crate) type IndexKey = (SourceRootId, Vec<(DocumentId, RevisionId, String)>);
 
-pub(crate) fn live_documents(app: &App, vault: SourceRootId) -> Result<Vec<StoredDocument>, AppError> {
+pub(crate) fn live_documents(
+    app: &App,
+    vault: SourceRootId,
+) -> Result<Vec<StoredDocument>, AppError> {
     Ok(app
         .store()
         .documents(vault)?
@@ -185,7 +192,10 @@ fn merge_closure(app: &App, story: StoryId) -> Result<BTreeSet<StoryId>, AppErro
     let mut closure: BTreeSet<StoryId> = [story].into_iter().collect();
     loop {
         let before = closure.len();
-        for link in links.iter().filter(|link| link.kind() == StoryLinkKind::Merge) {
+        for link in links
+            .iter()
+            .filter(|link| link.kind() == StoryLinkKind::Merge)
+        {
             if closure.contains(&link.story_a()) {
                 closure.insert(link.story_b());
             }
@@ -199,41 +209,122 @@ fn merge_closure(app: &App, story: StoryId) -> Result<BTreeSet<StoryId>, AppErro
     }
 }
 
-/// What one search needs from the store besides the index: the eligible
-/// documents when filtering, and the memberships that annotate hits.
-pub(crate) struct StoryScope {
-    eligible: Option<BTreeSet<DocumentId>>,
-    by_document: HashMap<DocumentId, Vec<ResolvedMembership>>,
+/// The filters one search can carry (DEC-021, DEC-027). Every present
+/// filter must hold (AND), matching how story and role already combine;
+/// each names at most one story, role, entity or motif, like the page's
+/// dropdowns. Only accepted entities and motifs are filterable.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchFilters {
+    /// Restrict to a story's current members (merge partners included).
+    pub story: Option<StoryId>,
+    /// Restrict to memberships with this registered role.
+    pub role: Option<MembershipRole>,
+    /// Restrict to documents mentioning this accepted entity in their
+    /// active revision.
+    pub entity: Option<EntityId>,
+    /// Restrict to documents where this accepted motif occurs in their
+    /// active revision.
+    pub motif: Option<MotifId>,
 }
 
-/// Resolve a story/role filter against current memberships (DEC-021).
-/// A document is eligible when a current membership names it directly or
-/// names one of its blocks; block membership includes the whole document
-/// (matches inside the block are marked, not required). An unknown story
-/// is refused, never silently an empty answer.
-pub(crate) fn story_scope(
-    app: &App,
-    story: Option<StoryId>,
-    role: Option<MembershipRole>,
-) -> Result<StoryScope, AppError> {
-    let closure = story.map(|id| merge_closure(app, id)).transpose()?;
+/// Most entities or motifs annotated on one hit (DEC-027). The filtered
+/// one, when a filter is in force, always shows; the rest are the most
+/// mentioned, then label order. Annotation is display context, so the
+/// cap keeps a crowded note's line readable; the filter itself is not
+/// capped.
+pub const MAX_HIT_ANNOTATIONS: usize = 20;
+
+/// What one search needs from the store besides the index: the eligible
+/// documents when filtering, and the memberships, entities and motifs
+/// that annotate hits.
+pub(crate) struct SearchScope {
+    eligible: Option<BTreeSet<DocumentId>>,
+    by_document: HashMap<DocumentId, Vec<ResolvedMembership>>,
+    entities_by_document: HashMap<DocumentId, Vec<HitEntity>>,
+    motifs_by_document: HashMap<DocumentId, Vec<HitMotif>>,
+    entity_filter: Option<EntityId>,
+    motif_filter: Option<MotifId>,
+}
+
+/// Resolve the filters against current memberships and accepted
+/// entity/motif presence (DEC-021, DEC-027), read fresh on every
+/// search. A document is eligible when every present filter holds:
+/// a current membership names it (directly or via a block) with the
+/// story/role asked for, an accepted entity is mentioned in its
+/// active revision, an accepted motif occurs there. Stale evidence —
+/// mentions or occurrences naming an older revision — neither
+/// includes nor annotates. An unknown story, entity or motif is
+/// refused, never silently an empty answer.
+pub(crate) fn search_scope(app: &App, filters: &SearchFilters) -> Result<SearchScope, AppError> {
+    let closure = filters.story.map(|id| merge_closure(app, id)).transpose()?;
     let memberships = current_memberships(app)?;
-    let eligible = if closure.is_none() && role.is_none() {
-        None
-    } else {
-        Some(
+
+    // Presence is read even unfiltered: hits are annotated either way.
+    let entity_presence = app.store().entity_presence()?;
+    if let Some(entity) = filters.entity {
+        if !app
+            .store()
+            .entities()?
+            .iter()
+            .any(|record| record.entity.id() == entity)
+        {
+            return Err(StoreError::UnknownEntity(entity).into());
+        }
+    }
+    let motif_presence = app.store().motif_presence()?;
+    if let Some(motif) = filters.motif {
+        if !app
+            .store()
+            .motifs()?
+            .iter()
+            .any(|record| record.motif.id() == motif)
+        {
+            return Err(StoreError::UnknownMotif(motif).into());
+        }
+    }
+
+    // Each present filter contributes its eligible set; the search
+    // runs on their intersection, before any hit cap (DEC-021).
+    let mut eligible: Option<BTreeSet<DocumentId>> = None;
+    let mut restrict = |set: BTreeSet<DocumentId>| {
+        eligible = Some(match eligible.take() {
+            None => set,
+            Some(current) => current.intersection(&set).copied().collect(),
+        });
+    };
+    if closure.is_some() || filters.role.is_some() {
+        restrict(
             memberships
                 .iter()
                 .filter(|membership| {
                     closure
                         .as_ref()
                         .is_none_or(|set| set.contains(&membership.story_id))
-                        && role.is_none_or(|wanted| membership.role == wanted)
+                        && filters.role.is_none_or(|wanted| membership.role == wanted)
                 })
                 .map(|membership| membership.document_id)
                 .collect(),
-        )
-    };
+        );
+    }
+    if let Some(entity) = filters.entity {
+        restrict(
+            entity_presence
+                .iter()
+                .filter(|presence| presence.entity_id == entity)
+                .map(|presence| presence.document_id)
+                .collect(),
+        );
+    }
+    if let Some(motif) = filters.motif {
+        restrict(
+            motif_presence
+                .iter()
+                .filter(|presence| presence.motif_id == motif)
+                .map(|presence| presence.document_id)
+                .collect(),
+        );
+    }
+
     let mut by_document: HashMap<DocumentId, Vec<ResolvedMembership>> = HashMap::new();
     for membership in memberships {
         by_document
@@ -241,33 +332,88 @@ pub(crate) fn story_scope(
             .or_default()
             .push(membership);
     }
-    Ok(StoryScope {
+    let mut entities_by_document: HashMap<DocumentId, Vec<HitEntity>> = HashMap::new();
+    for presence in entity_presence {
+        entities_by_document
+            .entry(presence.document_id)
+            .or_default()
+            .push(HitEntity {
+                entity_id: presence.entity_id,
+                label: presence.label,
+                kind: presence.kind,
+                mention_count: presence.mention_count,
+            });
+    }
+    let mut motifs_by_document: HashMap<DocumentId, Vec<HitMotif>> = HashMap::new();
+    for presence in motif_presence {
+        motifs_by_document
+            .entry(presence.document_id)
+            .or_default()
+            .push(HitMotif {
+                motif_id: presence.motif_id,
+                label: presence.label,
+                occurrence_count: presence.occurrence_count,
+            });
+    }
+    Ok(SearchScope {
         eligible,
         by_document,
+        entities_by_document,
+        motifs_by_document,
+        entity_filter: filters.entity,
+        motif_filter: filters.motif,
     })
 }
 
-impl StoryScope {
-    /// The eligible documents when a story/role filter is in force.
+impl SearchScope {
+    /// The eligible documents when any filter is in force.
     pub(crate) fn eligible(&self) -> Option<&BTreeSet<DocumentId>> {
         self.eligible.as_ref()
     }
 }
 
-/// Search an index within a story scope, then annotate the hits.
-pub(crate) fn run(index: &InvertedIndex, query: &str, scope: &StoryScope) -> SearchResults {
+/// Search an index within a scope, then annotate the hits.
+pub(crate) fn run(index: &InvertedIndex, query: &str, scope: &SearchScope) -> SearchResults {
     let mut results = index.search_filtered(query, scope.eligible.as_ref());
     annotate(&mut results, scope);
     results
 }
 
 /// Annotate each hit with the document's current memberships (all of
-/// them, filtered or not) and mark matches lying inside a member
-/// block of the indexed revision (DEC-021). Shared by lexical,
-/// semantic and hybrid hits (DEC-025): membership is read fresh, so
-/// no index ever serves stale membership.
-pub(crate) fn annotate(results: &mut SearchResults, scope: &StoryScope) {
+/// them, filtered or not), the accepted entities present in its
+/// active revision and the accepted motifs occurring there, and mark
+/// matches lying inside a member block of the indexed revision
+/// (DEC-021, DEC-027). Shared by lexical, semantic and hybrid hits
+/// (DEC-025): everything is read fresh, so no index ever serves stale
+/// membership or stale evidence. Annotation replaces, never stacks.
+pub(crate) fn annotate(results: &mut SearchResults, scope: &SearchScope) {
     for hit in &mut results.hits {
+        if let Some(entities) = scope.entities_by_document.get(&hit.document_id) {
+            let mut entities = entities.clone();
+            entities.sort_by(|a, b| {
+                let filtered = |entity: &HitEntity| scope.entity_filter == Some(entity.entity_id);
+                filtered(b)
+                    .cmp(&filtered(a))
+                    .then_with(|| b.mention_count.cmp(&a.mention_count))
+                    .then_with(|| a.label.cmp(&b.label))
+                    .then_with(|| a.entity_id.as_uuid().cmp(&b.entity_id.as_uuid()))
+            });
+            entities.truncate(MAX_HIT_ANNOTATIONS);
+            hit.entities = entities;
+        }
+        if let Some(motifs) = scope.motifs_by_document.get(&hit.document_id) {
+            let mut motifs = motifs.clone();
+            motifs.sort_by(|a, b| {
+                let filtered = |motif: &HitMotif| scope.motif_filter == Some(motif.motif_id);
+                filtered(b)
+                    .cmp(&filtered(a))
+                    .then_with(|| b.occurrence_count.cmp(&a.occurrence_count))
+                    .then_with(|| a.label.cmp(&b.label))
+                    .then_with(|| a.motif_id.as_uuid().cmp(&b.motif_id.as_uuid()))
+            });
+            motifs.truncate(MAX_HIT_ANNOTATIONS);
+            hit.motifs = motifs;
+        }
         let Some(memberships) = scope.by_document.get(&hit.document_id) else {
             continue;
         };
@@ -301,4 +447,4 @@ pub(crate) fn annotate(results: &mut SearchResults, scope: &StoryScope) {
             });
         }
     }
-    }
+}

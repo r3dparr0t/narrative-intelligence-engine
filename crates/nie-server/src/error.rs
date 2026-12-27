@@ -79,6 +79,12 @@ impl From<WorkspaceError> for ApiError {
             WorkspaceError::App(AppError::Store(StoreError::UnknownStory(_))) => {
                 Self::new(StatusCode::NOT_FOUND, "unknown_story", message)
             }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownEntity(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_entity", message)
+            }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownMotif(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_motif", message)
+            }
             WorkspaceError::App(AppError::Store(StoreError::UnknownDocument(_))) => {
                 Self::new(StatusCode::NOT_FOUND, "unknown_document", message)
             }

@@ -339,3 +339,234 @@ fn story_filter_sees_membership_changes_without_restart_and_rejects_unknown_stor
         )))
     ));
 }
+
+// ---- entity and motif filtering (DEC-027) -------------------------------------------
+
+use nie_app::{EntityId, EntityKind, MotifId, ReviewState, SearchFilters};
+
+/// Three notes containing کتاب; a.md names ایرج (frontmatter character)
+/// and the motif سایهٔ خط‌خطی (frontmatter + body). Extraction proposes
+/// both; the author accepts both. Returns (entity, motif, doc ids).
+fn accepted_entity_and_motif(fx: &Fx) -> (EntityId, MotifId, Vec<nie_app::DocumentId>) {
+    let vault = fx.vault(&[
+        (
+            "a.md",
+            "---\ncharacter: ایرج\nmotif: سایهٔ خط‌خطی\n---\n# کاتب\nکتاب روی میز بود و سایهٔ خط‌خطی روی دیوار افتاد.\n",
+        ),
+        ("b.md", "# قاب\nکتاب دیگری هم اینجاست و [[مشهد]] دور است.\n"),
+        ("c.md", "کتاب سوم بی‌ربط است.\n"),
+    ]);
+    fx.ws.switch_vault(&vault).unwrap();
+    fx.ingest();
+    let docs: Vec<_> = ["a.md", "b.md", "c.md"]
+        .iter()
+        .map(|path| {
+            fx.ws
+                .search("کتاب")
+                .unwrap()
+                .hits
+                .iter()
+                .find(|hit| hit.path == *path)
+                .unwrap()
+                .document_id
+        })
+        .collect();
+    fx.ws.extract_entities().unwrap();
+    let entity_candidate = fx
+        .ws
+        .entity_candidates(Some(ReviewState::Unreviewed))
+        .unwrap()
+        .into_iter()
+        .find(|candidate| candidate.name == "ایرج")
+        .expect("ایرج proposed");
+    let entity = fx
+        .ws
+        .accept_entity_candidate(entity_candidate.id, None, &judgement())
+        .unwrap();
+    let motif_candidate = fx
+        .ws
+        .motif_candidates(Some(ReviewState::Unreviewed))
+        .unwrap()
+        .into_iter()
+        .find(|candidate| candidate.label.contains("سایه"))
+        .expect("motif proposed");
+    let motif = fx
+        .ws
+        .accept_motif_candidate(motif_candidate.id, None, &judgement())
+        .unwrap();
+    (entity.id(), motif.id(), docs)
+}
+
+#[test]
+fn entity_and_motif_filters_return_only_documents_with_current_evidence() {
+    let fx = Fx::new();
+    let (entity, motif, docs) = accepted_entity_and_motif(&fx);
+
+    // Unfiltered hits are annotated with accepted entities/motifs present
+    // in the document's active revision.
+    let all = fx.ws.search("کتاب").unwrap();
+    let a = all.hits.iter().find(|hit| hit.path == "a.md").unwrap();
+    assert_eq!(a.entities.len(), 1);
+    assert_eq!(a.entities[0].entity_id, entity);
+    assert_eq!(a.entities[0].label, "ایرج");
+    assert_eq!(a.entities[0].kind, EntityKind::Character);
+    assert!(a.entities[0].mention_count >= 1);
+    assert_eq!(a.motifs.len(), 1);
+    assert_eq!(a.motifs[0].motif_id, motif);
+    assert!(a.motifs[0].label.contains("سایه"));
+    assert!(a.motifs[0].occurrence_count >= 1);
+    let b = all.hits.iter().find(|hit| hit.path == "b.md").unwrap();
+    assert!(
+        b.entities.is_empty(),
+        "مشهد is only a candidate, not accepted"
+    );
+    assert!(b.motifs.is_empty());
+
+    // Each filter alone, and both together (AND).
+    for filters in [
+        SearchFilters {
+            entity: Some(entity),
+            ..SearchFilters::default()
+        },
+        SearchFilters {
+            motif: Some(motif),
+            ..SearchFilters::default()
+        },
+        SearchFilters {
+            entity: Some(entity),
+            motif: Some(motif),
+            ..SearchFilters::default()
+        },
+    ] {
+        let results = fx.ws.search_filtered_by("کتاب", &filters).unwrap();
+        assert_eq!(hit_paths(&results), vec!["a.md"], "{filters:?}");
+        assert_eq!(results.documents_searched, 1);
+    }
+
+    // Composition with a story filter is AND too.
+    let story = fx.ws.create_story("قاب", None, &judgement()).unwrap();
+    fx.ws
+        .add_membership(
+            story.id(),
+            MembershipTarget::Document(docs[1]),
+            MembershipRole::Frame,
+            &judgement(),
+        )
+        .unwrap();
+    let none = fx
+        .ws
+        .search_filtered_by(
+            "کتاب",
+            &SearchFilters {
+                story: Some(story.id()),
+                entity: Some(entity),
+                ..SearchFilters::default()
+            },
+        )
+        .unwrap();
+    assert!(none.hits.is_empty());
+    assert_eq!(none.documents_searched, 0);
+}
+
+#[test]
+fn entity_and_motif_filters_reject_unknown_ids_and_ignore_stale_evidence() {
+    let fx = Fx::new();
+    let (entity, motif, _docs) = accepted_entity_and_motif(&fx);
+
+    let unknown_entity = EntityId::parse("00000000-0000-0000-0000-000000000099").unwrap();
+    assert!(matches!(
+        fx.ws.search_filtered_by(
+            "کتاب",
+            &SearchFilters {
+                entity: Some(unknown_entity),
+                ..SearchFilters::default()
+            },
+        ),
+        Err(WorkspaceError::App(AppError::Store(
+            StoreError::UnknownEntity(_)
+        )))
+    ));
+    let unknown_motif = MotifId::parse("00000000-0000-0000-0000-000000000099").unwrap();
+    assert!(matches!(
+        fx.ws.search_filtered_by(
+            "کتاب",
+            &SearchFilters {
+                motif: Some(unknown_motif),
+                ..SearchFilters::default()
+            },
+        ),
+        Err(WorkspaceError::App(AppError::Store(
+            StoreError::UnknownMotif(_)
+        )))
+    ));
+
+    // Edit a.md so the active revision no longer mentions ایرج or the
+    // motif. The stored evidence names the old revision: it must not
+    // include or annotate the document any more.
+    let vault = fx.base.join("vault");
+    fs::write(vault.join("a.md"), "# کاتب\nکتاب روی میز بود.\n").unwrap();
+    fx.ingest();
+    for filters in [
+        SearchFilters {
+            entity: Some(entity),
+            ..SearchFilters::default()
+        },
+        SearchFilters {
+            motif: Some(motif),
+            ..SearchFilters::default()
+        },
+    ] {
+        let results = fx.ws.search_filtered_by("کتاب", &filters).unwrap();
+        assert!(results.hits.is_empty(), "stale evidence: {filters:?}");
+        assert_eq!(results.documents_searched, 0);
+    }
+    let all = fx.ws.search("کتاب").unwrap();
+    let a = all.hits.iter().find(|hit| hit.path == "a.md").unwrap();
+    assert!(a.entities.is_empty());
+    assert!(a.motifs.is_empty());
+}
+
+#[test]
+fn entity_filter_applies_before_the_hit_cap() {
+    let fx = Fx::new();
+    // Sixty notes match کتاب; only the last mentions ایرج. Without
+    // filtering before the 50-hit cap it could be starved out.
+    let mut files: Vec<(String, String)> = (0..60)
+        .map(|n| (format!("n{n:02}.md"), "کتاب کتاب کتاب\n".to_string()))
+        .collect();
+    files.push((
+        "z.md".to_string(),
+        "---\ncharacter: ایرج\n---\nکتاب\n".to_string(),
+    ));
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let vault = fx.vault(&refs);
+    fx.ws.switch_vault(&vault).unwrap();
+    fx.ingest();
+    fx.ws.extract_entities().unwrap();
+    let candidate = fx
+        .ws
+        .entity_candidates(Some(ReviewState::Unreviewed))
+        .unwrap()
+        .into_iter()
+        .find(|candidate| candidate.name == "ایرج")
+        .expect("ایرج proposed");
+    let entity = fx
+        .ws
+        .accept_entity_candidate(candidate.id, None, &judgement())
+        .unwrap();
+    let results = fx
+        .ws
+        .search_filtered_by(
+            "کتاب",
+            &SearchFilters {
+                entity: Some(entity.id()),
+                ..SearchFilters::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(hit_paths(&results), vec!["z.md"]);
+    assert_eq!(results.documents_searched, 1);
+}
