@@ -133,7 +133,7 @@ Autonomous discovery must be conservative. It should prefer “possible connecti
 
 ### 2.7 Search and Retrieval
 
-Tantivy handles lexical retrieval and fielded search. Semantic retrieval is a separate optional layer. (Implemented so far, DEC-017 proposed: lexical search is a derived, rebuildable in-memory inverted index in `nie-search` behind a backend seam, with ZWNJ-aware tokenization over the DEC-016 normalized views and exact-fragment evidence; Tantivy is deferred until corpus size or query needs justify it; the story/role fielded filter is implemented in DEC-021 proposed — current members only, applied before the hit cap, hits annotated with memberships.) Retrieval should support hybrid ranking without merging scores in an opaque way.
+Tantivy handles lexical retrieval and fielded search. Semantic retrieval is a separate optional layer. (Implemented so far, DEC-017 proposed: lexical search is a derived, rebuildable in-memory inverted index in `nie-search` behind a backend seam, with ZWNJ-aware tokenization over the DEC-016 normalized views and exact-fragment evidence; Tantivy is deferred until corpus size or query needs justify it; the story/role fielded filter is implemented in DEC-021 proposed — current members only, applied before the hit cap, hits annotated with memberships. Semantic retrieval is implemented in DEC-025 proposed: author-triggered embedding indexing of text-block chunks into schema v7, brute-force cosine ranking with exact fragments, and hybrid reciprocal-rank fusion that keeps each signal's score separate.) Retrieval should support hybrid ranking without merging scores in an opaque way.
 
 The search API should expose:
 - lexical score;

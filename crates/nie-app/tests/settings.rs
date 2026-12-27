@@ -28,7 +28,7 @@ fn defaults_are_valid_and_follow_the_requirements() {
     assert_eq!(DEFAULT_PORT, 7878);
     assert_eq!(defaults.port, DEFAULT_PORT);
     assert_eq!(defaults.language, None, "the language follows the browser until the user chooses");
-    assert_eq!(defaults.ollama, OllamaSettings { address: None, model: None });
+    assert_eq!(defaults.ollama, OllamaSettings { address: None, model: None, embedding_model: None });
     assert_eq!(defaults.active_vault, None);
     assert_eq!(defaults.clone().validated().unwrap(), defaults);
 }
@@ -39,13 +39,14 @@ fn settings_round_trip_through_the_file() {
     let settings = Settings {
         language: Some(Language::Persian),
         port: 9001,
-        ollama: OllamaSettings { address: Some("localhost".into()), model: Some("  llama3.2:3b ".into()) },
+        ollama: OllamaSettings { address: Some("localhost".into()), model: Some("  llama3.2:3b ".into()), embedding_model: Some(" bge-m3 ".into()) },
         active_vault: Some(vault()),
     };
     let stored = save_settings(dir.path(), &settings).unwrap();
     // What is stored is the normalized form.
     assert_eq!(stored.ollama.address.as_deref(), Some("http://localhost:11434"));
     assert_eq!(stored.ollama.model.as_deref(), Some("llama3.2:3b"));
+    assert_eq!(stored.ollama.embedding_model.as_deref(), Some("bge-m3"));
     assert_eq!(load_settings(dir.path()).unwrap(), Some(stored.clone()));
 
     let text = fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
@@ -55,6 +56,7 @@ fn settings_round_trip_through_the_file() {
     assert_eq!(json["port"], 9001);
     assert_eq!(json["ollama"]["address"], "http://localhost:11434");
     assert_eq!(json["ollama"]["model"], "llama3.2:3b");
+    assert_eq!(json["ollama"]["embedding_model"], "bge-m3");
     assert_eq!(json["active_vault"], vault().as_uuid().to_string());
 
     // Persian text in a model or address never matters to the file format, and saving again is stable.
@@ -92,14 +94,14 @@ fn invalid_values_are_rejected() {
         assert!(Settings { port, ..base.clone() }.validated().is_ok(), "port {port}");
     }
     // Models.
-    let model = |m: &str| Settings { ollama: OllamaSettings { address: None, model: Some(m.into()) }, ..base.clone() };
+    let model = |m: &str| Settings { ollama: OllamaSettings { address: None, model: Some(m.into()), embedding_model: None }, ..base.clone() };
     for bad in ["", "   ", "tab\there", "new\nline", &"x".repeat(201)] {
         assert_eq!(invalid_field(model(bad).validated()), Some("ollama.model"), "model {bad:?}");
     }
     assert!(model(&"x".repeat(200)).validated().is_ok());
     assert!(model("qwen2.5:7b-instruct-q4_K_M").validated().is_ok());
     // Addresses.
-    let address = |a: &str| Settings { ollama: OllamaSettings { address: Some(a.into()), model: None }, ..base.clone() };
+    let address = |a: &str| Settings { ollama: OllamaSettings { address: Some(a.into()), model: None, embedding_model: None }, ..base.clone() };
     for bad in ["https://example.com", "a b", "", "host:99999", "http://host/path"] {
         assert_eq!(invalid_field(address(bad).validated()), Some("ollama.address"), "address {bad:?}");
     }

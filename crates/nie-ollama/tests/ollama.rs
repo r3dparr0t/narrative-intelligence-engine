@@ -396,3 +396,49 @@ fn generate_tells_an_http_error_from_a_malformed_answer() {
         Err(OllamaError::Malformed(_))
     ));
 }
+
+// ---- embed (DEC-025) --------------------------------------------------------------------
+
+#[test]
+fn embed_sends_a_batch_and_returns_one_vector_per_input() {
+    let (address, request) = serve_generate(
+        r#"{"model":"fake-embed","embeddings":[[1.0,0.0,0.5],[0.0,1.0,-0.5]],"done":true}"#,
+    );
+    let vectors =
+        nie_ollama::embed(&address, "fake-embed", &["سایهٔ خط‌خطی", "کتاب"], &fast()).unwrap();
+    assert_eq!(vectors, vec![vec![1.0, 0.0, 0.5], vec![0.0, 1.0, -0.5]]);
+    let request = request.recv().unwrap();
+    assert!(request.starts_with("POST /api/embed HTTP/1.1"), "{request}");
+    assert!(request.contains(r#""model":"fake-embed""#), "{request}");
+    assert!(request.contains(r#""input":["#), "{request}");
+    assert!(request.contains("سایهٔ خط‌خطی"), "{request}");
+}
+
+#[test]
+fn embed_tells_an_http_error_from_a_malformed_answer() {
+    let address = serve(1, |_| {
+        http("404 Not Found", r#"{"error":"model not found"}"#)
+    });
+    assert_eq!(
+        nie_ollama::embed(&address, "missing", &["text"], &fast()),
+        Err(OllamaError::Http { status: 404 })
+    );
+    // No embeddings array at all.
+    let (address, _) = serve_generate(r#"{"done":true}"#);
+    assert!(matches!(
+        nie_ollama::embed(&address, "fake", &["text"], &fast()),
+        Err(OllamaError::Malformed(_))
+    ));
+    // Fewer vectors than inputs: never guess which input a vector belongs to.
+    let (address, _) = serve_generate(r#"{"embeddings":[[1.0,0.0]]}"#);
+    assert!(matches!(
+        nie_ollama::embed(&address, "fake", &["one", "two"], &fast()),
+        Err(OllamaError::Malformed(_))
+    ));
+    // Ragged dimensions in one answer.
+    let (address, _) = serve_generate(r#"{"embeddings":[[1.0,0.0],[1.0]]}"#);
+    assert!(matches!(
+        nie_ollama::embed(&address, "fake", &["one", "two"], &fast()),
+        Err(OllamaError::Malformed(_))
+    ));
+}

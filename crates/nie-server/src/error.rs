@@ -127,6 +127,15 @@ impl From<WorkspaceError> for ApiError {
             WorkspaceError::Job(JobError::NotPaused) => {
                 Self::new(StatusCode::CONFLICT, "not_paused", message)
             }
+            WorkspaceError::ModelUnavailable { code, .. } => Self::new(
+                if code == "no_model" {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::BAD_GATEWAY
+                },
+                code,
+                message,
+            ),
             WorkspaceError::NoActiveVault => Self::new(StatusCode::CONFLICT, "no_vault", message),
             WorkspaceError::FolderStillExists(_) => {
                 Self::new(StatusCode::CONFLICT, "folder_still_exists", message)

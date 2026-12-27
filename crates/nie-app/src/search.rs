@@ -25,7 +25,7 @@ use crate::app::{App, AppError};
 /// changes the key, so a stale index is never served.
 pub(crate) type IndexKey = (SourceRootId, Vec<(DocumentId, RevisionId, String)>);
 
-fn live_documents(app: &App, vault: SourceRootId) -> Result<Vec<StoredDocument>, AppError> {
+pub(crate) fn live_documents(app: &App, vault: SourceRootId) -> Result<Vec<StoredDocument>, AppError> {
     Ok(app
         .store()
         .documents(vault)?
@@ -53,7 +53,7 @@ fn key_of(vault: SourceRootId, documents: &[StoredDocument]) -> IndexKey {
 /// Heading title ranges (decoded) and the first heading's text, from the stored parse.
 /// A missing or unreadable parse means no boost and no heading title, never a failed
 /// search: the text itself is still searchable.
-fn headings(
+pub(crate) fn headings(
     app: &App,
     document: &StoredDocument,
     source: &DecodedSource,
@@ -84,7 +84,7 @@ fn headings(
     (ranges, title)
 }
 
-fn file_title(document: &StoredDocument) -> Option<String> {
+pub(crate) fn file_title(document: &StoredDocument) -> Option<String> {
     let name = document.path.file_name();
     let stem = name.strip_suffix(".md").unwrap_or(name);
     (!stem.is_empty()).then(|| stem.to_string())
@@ -247,11 +247,26 @@ pub(crate) fn story_scope(
     })
 }
 
-/// Search an index within a story scope, then annotate each hit with the
-/// document's current memberships (all of them, filtered or not) and mark
-/// matches lying inside a member block of the indexed revision.
+impl StoryScope {
+    /// The eligible documents when a story/role filter is in force.
+    pub(crate) fn eligible(&self) -> Option<&BTreeSet<DocumentId>> {
+        self.eligible.as_ref()
+    }
+}
+
+/// Search an index within a story scope, then annotate the hits.
 pub(crate) fn run(index: &InvertedIndex, query: &str, scope: &StoryScope) -> SearchResults {
     let mut results = index.search_filtered(query, scope.eligible.as_ref());
+    annotate(&mut results, scope);
+    results
+}
+
+/// Annotate each hit with the document's current memberships (all of
+/// them, filtered or not) and mark matches lying inside a member
+/// block of the indexed revision (DEC-021). Shared by lexical,
+/// semantic and hybrid hits (DEC-025): membership is read fresh, so
+/// no index ever serves stale membership.
+pub(crate) fn annotate(results: &mut SearchResults, scope: &StoryScope) {
     for hit in &mut results.hits {
         let Some(memberships) = scope.by_document.get(&hit.document_id) else {
             continue;
@@ -286,5 +301,4 @@ pub(crate) fn run(index: &InvertedIndex, query: &str, scope: &StoryScope) -> Sea
             });
         }
     }
-    results
-}
+    }

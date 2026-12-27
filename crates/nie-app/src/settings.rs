@@ -58,8 +58,15 @@ impl Language {
 pub struct OllamaSettings {
     /// An address the user set explicitly. `None` means "find it automatically".
     pub address: Option<String>,
-    /// The chosen model. `None` means none chosen yet.
+    /// The chosen generation model (extraction). `None` means none chosen yet.
     pub model: Option<String>,
+    /// The chosen embedding model (semantic retrieval, DEC-025),
+    /// separate from the generation model: embedding is a different
+    /// job, and a good multilingual embedding model is usually not a
+    /// chat model. `None` means semantic retrieval is not set up;
+    /// there is deliberately no default, because the author picks the
+    /// model whose Persian quality they trust.
+    pub embedding_model: Option<String>,
 }
 
 /// The user's settings (PRODUCT_REQUIREMENTS UI-7).
@@ -144,18 +151,23 @@ impl Settings {
             let normalized = normalize_address(address).map_err(|e| invalid("ollama.address", e.to_string()))?;
             self.ollama.address = Some(normalized);
         }
-        if let Some(model) = &self.ollama.model {
-            let trimmed = model.trim();
-            if trimmed.is_empty() {
-                return Err(invalid("ollama.model", "the model name is empty"));
+        for (field, model) in [
+            ("ollama.model", &mut self.ollama.model),
+            ("ollama.embedding_model", &mut self.ollama.embedding_model),
+        ] {
+            if let Some(name) = model {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    return Err(invalid(field, "the model name is empty"));
+                }
+                if trimmed.chars().count() > MAX_MODEL_LEN {
+                    return Err(invalid(field, format!("longer than {MAX_MODEL_LEN} characters")));
+                }
+                if trimmed.chars().any(char::is_control) {
+                    return Err(invalid(field, "the model name has a control character"));
+                }
+                *name = trimmed.to_string();
             }
-            if trimmed.chars().count() > MAX_MODEL_LEN {
-                return Err(invalid("ollama.model", format!("longer than {MAX_MODEL_LEN} characters")));
-            }
-            if trimmed.chars().any(char::is_control) {
-                return Err(invalid("ollama.model", "the model name has a control character"));
-            }
-            self.ollama.model = Some(trimmed.to_string());
         }
         Ok(self)
     }
@@ -169,6 +181,7 @@ impl Settings {
             "ollama": {
                 "address": self.ollama.address,
                 "model": self.ollama.model,
+                "embedding_model": self.ollama.embedding_model,
             },
             "active_vault": self.active_vault.map(|id| id.as_uuid().to_string()),
         });
@@ -233,6 +246,7 @@ impl Settings {
                 };
                 settings.ollama.address = text_or_null("address")?;
                 settings.ollama.model = text_or_null("model")?;
+                settings.ollama.embedding_model = text_or_null("embedding_model")?;
             }
             Some(_) => return Err(parse_error("`ollama` must be an object")),
         }

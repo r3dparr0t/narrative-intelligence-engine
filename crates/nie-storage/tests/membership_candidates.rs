@@ -87,7 +87,8 @@ fn a_v3_database_upgrades_in_place_and_candidates_work() {
     {
         let conn = rusqlite::Connection::open(data.join(DATABASE_FILE)).unwrap();
         conn.execute_batch(
-            "DROP TABLE motif_candidate_judgement;
+            "DROP TABLE embedding_chunk;
+             DROP TABLE motif_candidate_judgement;
              DROP TABLE motif_occurrence;
              DROP TABLE motif_candidate;
              DROP TABLE motif;
@@ -109,7 +110,7 @@ fn a_v3_database_upgrades_in_place_and_candidates_work() {
     // Reopening migrates to v4 without losing the story or the document.
     let mut store = Store::open(&data, &[]).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 6);
+    assert_eq!(SCHEMA_VERSION, 7);
     assert_eq!(store.stories().unwrap().len(), 1);
     assert!(store
         .membership_candidates(Some(ReviewState::Unreviewed))

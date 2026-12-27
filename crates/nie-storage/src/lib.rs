@@ -18,6 +18,7 @@ mod blob;
 mod codec;
 mod commit;
 mod continuity;
+mod embeddings;
 mod entities;
 mod error;
 mod membership_candidates;
@@ -32,6 +33,7 @@ pub use commit::{
     RevisionRecord, ScanCommit, ScanReceipt, TombstoneRecord,
 };
 pub use continuity::{HypothesisDocument, HypothesisRecord};
+pub use embeddings::{NewEmbeddingChunk, StoredEmbeddingChunk};
 pub use entities::{
     EntityCandidateRecord, EntityRecord, MentionRecord, NewEntityCandidate, NewMention,
     NewRelationCandidate, ProposalCounts, RelationCandidateRecord, RelationRecord,

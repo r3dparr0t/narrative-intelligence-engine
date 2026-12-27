@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::StoreError;
 
 /// The schema version this build writes and understands (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// Version 1. Strict tables, foreign keys on, one live document per path, one revision per
 /// (document, hash). Blobs live outside the database, named by `content_hash`.
@@ -408,6 +408,12 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
         transaction.execute_batch("PRAGMA user_version = 6;")?;
         transaction.commit()?;
     }
+    if found < 7 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(V7)?;
+        transaction.execute_batch("PRAGMA user_version = 7;")?;
+        transaction.commit()?;
+    }
     Ok(())
 }
 
@@ -480,4 +486,40 @@ CREATE TABLE motif_candidate_judgement (
 ) STRICT;
 CREATE INDEX motif_candidate_judgement_candidate
     ON motif_candidate_judgement (candidate_id, created_at);
+";
+
+/// Version 7. Embedding chunks (DEC-025, ARCHITECTURE §2.7/§2.8): the
+/// derived, rebuildable vector index for semantic retrieval. One row
+/// per chunk of a revision's text blocks, with the exact fragment,
+/// its raw and decoded provenance ranges, a hash of the chunk text
+/// (so re-indexing can skip unchanged chunks), the embedding model
+/// that produced the vector, its dimension, and the vector itself as
+/// little-endian f32. Rows are never deleted: a changed revision, a
+/// tombstoned document or a different model makes a row stale, and
+/// the query ignores stale rows (it joins the live document's active
+/// revision and the currently chosen model) while the status counts
+/// them. Re-indexing the same chunk updates its derived row in
+/// place — this table is an index, not a record of facts, and SQLite
+/// stays coherent without it.
+const V7: &str = "
+CREATE TABLE embedding_chunk (
+    chunk_id      INTEGER PRIMARY KEY,
+    document_id   TEXT NOT NULL REFERENCES document (document_id),
+    revision_id   TEXT NOT NULL REFERENCES revision (revision_id),
+    block_id      INTEGER REFERENCES parsed_block (block_id),
+    raw_start     INTEGER NOT NULL CHECK (raw_start >= 0),
+    raw_end       INTEGER NOT NULL CHECK (raw_end > raw_start),
+    decoded_start INTEGER NOT NULL CHECK (decoded_start >= 0),
+    decoded_end   INTEGER NOT NULL CHECK (decoded_end > decoded_start),
+    in_heading    INTEGER NOT NULL CHECK (in_heading IN (0, 1)),
+    chunk_text    TEXT NOT NULL,
+    chunk_hash    BLOB NOT NULL CHECK (length(chunk_hash) = 32),
+    model         TEXT NOT NULL,
+    dimension     INTEGER NOT NULL CHECK (dimension > 0),
+    vector        BLOB NOT NULL CHECK (length(vector) = dimension * 4),
+    created_at    INTEGER NOT NULL,
+    UNIQUE (document_id, revision_id, raw_start, raw_end, model)
+) STRICT;
+CREATE INDEX embedding_chunk_model ON embedding_chunk (model, document_id);
+CREATE INDEX embedding_chunk_document ON embedding_chunk (document_id, revision_id);
 ";

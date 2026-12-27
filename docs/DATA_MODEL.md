@@ -390,6 +390,7 @@ Join candidates to the relevant entities, documents, relations, and evidence. A 
 - Keep the raw bytes of every revision in a content-addressed blob store keyed by `content_hash`; the database holds the reference.
 - Add a unique constraint on `(document_id, content_hash)` for revisions.
 - Keep the database outside every configured vault root *(contract R2)*.
+- Implemented (DEC-025, proposed) as schema v7: `embedding_chunk`, the derived vector index for semantic retrieval — exact fragment, document/revision/block provenance, raw and decoded ranges, chunk-text hash, embedding model, dimension, and the vector as little-endian f32. Rows are never deleted; a changed revision, tombstoned document or different model makes a row stale and the query ignores it. The database stays coherent without this table.
 
 ## 10. Graph projection
 

@@ -18,6 +18,7 @@ mod jobs;
 mod membership_candidates;
 mod motifs;
 mod search;
+mod semantic;
 mod settings;
 mod story;
 mod workspace;
@@ -27,6 +28,9 @@ pub use clock::{Clock, SystemClock};
 pub use entities::{ExtractionModelError, ExtractionReport};
 pub use ids::{AppIds, RandomIds};
 pub use jobs::{ControlHandle, JobController, JobError, JobOutcome, JobState, JobStatus};
+pub use semantic::{
+    SearchMode, SearchOutcome, SemanticIndexReport, SemanticModelError, SemanticStatus,
+};
 pub use settings::{
     load_or_default, load_settings, save_settings, Language, OllamaSettings, Settings,
     SettingsError, DEFAULT_PORT, MIN_PORT, SETTINGS_FILE,

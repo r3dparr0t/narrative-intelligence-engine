@@ -1,8 +1,9 @@
 //! # nie-ollama
 //!
 //! Finds a local [Ollama](https://ollama.com), lists its models
-//! (PRODUCT_REQUIREMENTS UI-4), and asks a chosen model to generate text
-//! (entity/relation extraction, DEC-023).
+//! (PRODUCT_REQUIREMENTS UI-4), asks a chosen model to generate text
+//! (entity/relation extraction, DEC-023), and asks a chosen embedding
+//! model for vectors (semantic retrieval, DEC-025).
 //!
 //! Every call has timeouts, and failure is never confused with "no models": a refused
 //! connection, a timeout, an HTTP error status and a malformed answer are different errors, and
@@ -504,4 +505,78 @@ pub fn generate(
         .and_then(|response| response.as_str())
         .map(str::to_string)
         .ok_or_else(|| OllamaError::Malformed("the answer has no `response` text".to_string()))
+}
+
+/// Ask one Ollama embedding model for vectors (`POST /api/embed`, the
+/// current batch API; the older `/api/embeddings` took one prompt at a
+/// time and is not used). One vector per input, in input order. The
+/// answer is validated before anything is returned: exactly as many
+/// vectors as inputs, all of one non-zero dimension, every component a
+/// finite number — a ragged or short answer is malformed, never
+/// guessed at, because a vector attached to the wrong text would
+/// silently corrupt the index (DEC-025). A model that is not installed
+/// answers an HTTP error status, told apart from a refused connection
+/// and from a malformed answer, as with [`generate`].
+pub fn embed(
+    address: &str,
+    model: &str,
+    inputs: &[&str],
+    timeouts: &Timeouts,
+) -> Result<Vec<Vec<f32>>, OllamaError> {
+    if inputs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let normalized = normalize_address(address)
+        .map_err(|e| OllamaError::Network(format!("not a usable address: {e}")))?;
+    let payload = serde_json::json!({
+        "model": model,
+        "input": inputs,
+    })
+    .to_string();
+    let body = request(
+        &normalized,
+        "POST",
+        "/api/embed",
+        Some(payload.as_bytes()),
+        timeouts,
+    )?;
+    let malformed = |reason: &str| OllamaError::Malformed(reason.to_string());
+    let value: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|e| OllamaError::Malformed(format!("not JSON: {e}")))?;
+    let list = value
+        .get("embeddings")
+        .and_then(|embeddings| embeddings.as_array())
+        .ok_or_else(|| malformed("the answer has no `embeddings` list"))?;
+    if list.len() != inputs.len() {
+        return Err(malformed(
+            "the answer does not hold one embedding per input",
+        ));
+    }
+    let mut vectors = Vec::with_capacity(list.len());
+    let mut dimension = None;
+    for entry in list {
+        let components = entry
+            .as_array()
+            .ok_or_else(|| malformed("an embedding is not a list of numbers"))?;
+        if components.is_empty() {
+            return Err(malformed("an embedding is empty"));
+        }
+        match dimension {
+            None => dimension = Some(components.len()),
+            Some(expected) if expected != components.len() => {
+                return Err(malformed("the embeddings do not share one dimension"));
+            }
+            Some(_) => {}
+        }
+        let mut vector = Vec::with_capacity(components.len());
+        for component in components {
+            let number = component
+                .as_f64()
+                .filter(|number| number.is_finite())
+                .ok_or_else(|| malformed("an embedding component is not a finite number"))?;
+            vector.push(number as f32);
+        }
+        vectors.push(vector);
+    }
+    Ok(vectors)
 }

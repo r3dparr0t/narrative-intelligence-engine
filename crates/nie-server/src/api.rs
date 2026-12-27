@@ -10,8 +10,8 @@ use axum::{Json, Router};
 use std::collections::HashMap;
 
 use nie_app::{
-    IngestReport, JobOutcome, JobState, JobStatus, Language, Phase, SearchResults, Settings,
-    WorkspaceError, MIN_PORT,
+    IngestReport, JobOutcome, JobState, JobStatus, Language, Phase, SearchMode, SearchOutcome,
+    SemanticModelError, SemanticStatus, Settings, WorkspaceError, MIN_PORT,
 };
 use nie_ollama::{candidate_addresses, discover, is_loopback, Discovery, OllamaError, OllamaModel};
 use serde_json::{json, Map, Value};
@@ -41,6 +41,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/settings/port", put(put_port))
         .route("/api/settings/ollama-address", put(put_ollama_address))
         .route("/api/settings/ollama-model", put(put_ollama_model))
+        .route(
+            "/api/settings/ollama-embedding-model",
+            put(put_ollama_embedding_model),
+        )
         .route("/api/vault", put(put_vault))
         .route("/api/vault/moved", post(post_vault_moved))
         .route("/api/ollama", get(get_ollama))
@@ -50,6 +54,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/job/resume", post(job_resume))
         .route("/api/job/stop", post(job_stop))
         .route("/api/search", get(get_search))
+        .route(
+            "/api/search/index",
+            get(get_semantic_index).post(post_semantic_index),
+        )
         .route("/api/stories", get(get_stories).post(post_story))
         .route("/api/stories/:id/memberships", post(post_membership))
         .route("/api/hypotheses", get(get_hypotheses))
@@ -120,7 +128,11 @@ fn settings_json(settings: &Settings) -> Value {
     json!({
         "language": settings.language.map(Language::code),
         "port": settings.port,
-        "ollama": { "address": settings.ollama.address, "model": settings.ollama.model },
+        "ollama": {
+            "address": settings.ollama.address,
+            "model": settings.ollama.model,
+            "embedding_model": settings.ollama.embedding_model,
+        },
         "active_vault": settings.active_vault.map(|id| id.as_uuid().to_string()),
     })
 }
@@ -294,6 +306,20 @@ async fn put_ollama_model(State(app): State<AppState>, body: Result<Json<Value>,
     Ok(changed(&app, app.workspace().change_ollama_model(model)?))
 }
 
+/// The embedding model for semantic retrieval (DEC-025), chosen
+/// separately from the generation model.
+async fn put_ollama_embedding_model(
+    State(app): State<AppState>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let map = object(body)?;
+    let model = text_or_null(&map, "model")?;
+    Ok(changed(
+        &app,
+        app.workspace().change_ollama_embedding_model(model)?,
+    ))
+}
+
 // ---- handlers: vault -------------------------------------------------------------------
 
 fn path_field(map: &Map<String, Value>) -> Result<std::path::PathBuf, ApiError> {
@@ -367,6 +393,10 @@ async fn get_ollama(State(app): State<AppState>) -> Result<Json<Value>, ApiError
             let loopback = is_loopback(&address);
             let active = settings.ollama.model.clone();
             let installed = active.as_ref().map(|name| models.iter().any(|m| &m.name == name));
+            let embedding = settings.ollama.embedding_model.clone();
+            let embedding_installed = embedding
+                .as_ref()
+                .map(|name| models.iter().any(|m| &m.name == name));
             json!({
                 "found": true,
                 "address": address,
@@ -375,6 +405,8 @@ async fn get_ollama(State(app): State<AppState>) -> Result<Json<Value>, ApiError
                 "models": models.iter().map(model_json).collect::<Vec<_>>(),
                 "active_model": active,
                 "active_model_installed": installed,
+                "embedding_model": embedding,
+                "embedding_model_installed": embedding_installed,
                 "attempts": attempts(&failed_before),
             })
         }
@@ -383,6 +415,8 @@ async fn get_ollama(State(app): State<AppState>) -> Result<Json<Value>, ApiError
             "models": [],
             "active_model": settings.ollama.model,
             "active_model_installed": Value::Null,
+            "embedding_model": settings.ollama.embedding_model,
+            "embedding_model_installed": Value::Null,
             "attempts": attempts(&tried),
         }),
     }))
@@ -424,10 +458,33 @@ async fn job_stop(State(app): State<AppState>) -> Result<Json<Value>, ApiError> 
 
 // ---- handlers: search ------------------------------------------------------------------
 
-fn search_json(results: &SearchResults) -> Value {
+fn model_error_json(error: &Option<SemanticModelError>) -> Value {
+    match error {
+        None => Value::Null,
+        Some(error) => json!({ "code": error.code, "message": error.message }),
+    }
+}
+
+fn semantic_status_json(status: &SemanticStatus) -> Value {
     json!({
+        "model": status.model,
+        "dimension": status.dimension,
+        "indexed_chunks": status.indexed_chunks,
+        "stale_chunks": status.stale_chunks,
+        "missing_chunks": status.missing_chunks,
+        "documents": status.documents,
+        "truncated_documents": status.truncated_documents,
+    })
+}
+
+fn search_json(outcome: &SearchOutcome) -> Value {
+    let results = &outcome.results;
+    json!({
+        "mode": outcome.mode.as_str(),
         "query_terms": results.query_terms,
         "documents_searched": results.documents_searched,
+        "semantic_status": outcome.semantic_status.as_ref().map(semantic_status_json),
+        "model_error": model_error_json(&outcome.model_error),
         "hits": results.hits.iter().map(|hit| json!({
             "document_id": hit.document_id.as_uuid().to_string(),
             "revision_id": hit.revision_id.as_uuid().to_string(),
@@ -436,6 +493,7 @@ fn search_json(results: &SearchResults) -> Value {
             "score": hit.score,
             "lexical_score": hit.lexical_score,
             "heading_boost": hit.heading_boost,
+            "semantic_score": hit.semantic_score,
             "match_count": hit.match_count,
             "matches": hit.matches.iter().map(|m| json!({
                 "term": m.term,
@@ -473,6 +531,13 @@ fn search_json(results: &SearchResults) -> Value {
 /// members (merge partners included) and `role=<registered role>` to that role
 /// (DEC-021); an unknown story is 404 `unknown_story`, a malformed id or an
 /// unregistered role is 400 `invalid` with the field named.
+/// `mode=lexical|semantic|hybrid` picks the ranking (DEC-025; lexical
+/// is the default, an unregistered mode is 400 `invalid`). Semantic
+/// and hybrid answers carry the index status; a hybrid answer whose
+/// embedding model failed is lexical with `model_error` saying why,
+/// and a semantic search in that state is refused with the stable
+/// code (409 `no_model`, otherwise 502). An empty semantic index is
+/// an empty answer with its status, never fake results.
 async fn get_search(
     State(app): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
@@ -498,9 +563,18 @@ async fn get_search(
             field: Some("role"),
         })?),
     };
+    let mode = match query.get("mode") {
+        None => SearchMode::Lexical,
+        Some(raw) => SearchMode::parse(raw).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{raw}` is not a search mode"),
+            field: Some("mode"),
+        })?,
+    };
     let workspace = app.workspace().clone();
-    let results =
-        tokio::task::spawn_blocking(move || workspace.search_filtered(&text, story, role))
+    let outcome =
+        tokio::task::spawn_blocking(move || workspace.search_mode(&text, mode, story, role))
             .await
             .map_err(|_| {
                 ApiError::new(
@@ -509,7 +583,57 @@ async fn get_search(
                     "the search failed",
                 )
             })??;
-    Ok(Json(search_json(&results)))
+    Ok(Json(search_json(&outcome)))
+}
+
+/// `GET /api/search/index` — the semantic index status for the chosen
+/// embedding model (DEC-025): indexed, stale and missing chunk
+/// counts, so the page can say plainly whether semantic search is
+/// set up. Read-only.
+async fn get_semantic_index(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let workspace = app.workspace().clone();
+    let status = tokio::task::spawn_blocking(move || workspace.semantic_status())
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "the semantic index status failed",
+            )
+        })??;
+    Ok(Json(
+        json!({ "semantic_index": semantic_status_json(&status) }),
+    ))
+}
+
+/// `POST /api/search/index` — build or refresh the embedding index
+/// (DEC-025), explicitly and only when asked. Runs on a blocking
+/// thread; a model failure is part of the answer (`model_error`),
+/// not an HTTP error, with the counts of what was stored either way.
+async fn post_semantic_index(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let workspace = app.workspace().clone();
+    let report = tokio::task::spawn_blocking(move || workspace.index_embeddings())
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "the semantic indexing failed",
+            )
+        })??;
+    Ok(Json(json!({
+        "semantic_indexing": {
+            "documents_scanned": report.documents_scanned,
+            "truncated_documents": report.truncated_documents,
+            "chunks_considered": report.chunks_considered,
+            "chunks_indexed": report.chunks_indexed,
+            "chunks_skipped": report.chunks_skipped,
+            "chunks_truncated": report.chunks_truncated,
+            "model": report.model,
+            "dimension": report.dimension,
+            "model_error": model_error_json(&report.model_error),
+        },
+    })))
 }
 
 // ---- handlers: stories (DEC-018) -------------------------------------------------------

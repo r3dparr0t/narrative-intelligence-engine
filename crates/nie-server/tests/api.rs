@@ -1384,3 +1384,216 @@ async fn motif_candidates_can_be_extracted_listed_accepted_and_rejected() {
     assert_eq!(body["motifs"][0]["label"], "سایهٔ خط‌خطیِ دیوار");
     assert_eq!(body["motifs"][0]["document_count"], 2);
 }
+
+// ---- semantic retrieval (DEC-025) -----------------------------------------------------
+
+/// A fake Ollama for embeddings: `/api/tags` lists the model,
+/// `/api/embed` answers deterministic keyword vectors.
+fn fake_embed_ollama() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 8192];
+            let mut body_len = None;
+            loop {
+                match stream.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        request.extend_from_slice(&buffer[..n]);
+                        if body_len.is_none() {
+                            if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let head = String::from_utf8_lossy(&request[..end]).to_lowercase();
+                                body_len = head
+                                    .lines()
+                                    .find_map(|line| line.strip_prefix("content-length:"))
+                                    .and_then(|value| value.trim().parse::<usize>().ok())
+                                    .map(|len| end + 4 + len);
+                            }
+                        }
+                        if body_len.is_some_and(|total| request.len() >= total) {
+                            break;
+                        }
+                    }
+                }
+            }
+            let text = String::from_utf8_lossy(&request).into_owned();
+            let body = if text.starts_with("POST /api/embed") {
+                let json_start = text.find("\r\n\r\n").map(|at| at + 4).unwrap_or(text.len());
+                let value: Value = serde_json::from_str(&text[json_start..]).unwrap_or_default();
+                let embeddings: Vec<Vec<f64>> = value["input"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|input| {
+                        let input = input.as_str().unwrap_or("");
+                        if input.contains("سایه") {
+                            vec![1.0, 0.0, 0.0]
+                        } else if input.contains("کتاب") {
+                            vec![0.0, 1.0, 0.0]
+                        } else {
+                            vec![0.0, 0.0, 1.0]
+                        }
+                    })
+                    .collect();
+                json!({ "embeddings": embeddings }).to_string()
+            } else {
+                json!({ "models": [{ "name": "fake-embed", "size": 1000 }] }).to_string()
+            };
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(answer.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    address
+}
+
+#[tokio::test]
+async fn semantic_search_index_and_status_endpoints() {
+    let fx = Fx::new();
+    let vault = fx.base.join("vault-semantic");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(
+        vault.join("سایه.md"),
+        "# سایه\nسایهٔ خط‌خطی روی دیوار افتاد.\n",
+    )
+    .unwrap();
+    fs::write(vault.join("کتاب.md"), "# کتاب\nاو کتاب را خواند.\n").unwrap();
+    fx.call(
+        "PUT",
+        "/api/vault",
+        Some(json!({"path": vault.to_str().unwrap()})),
+    )
+    .await;
+    fx.call("POST", "/api/job/start", None).await;
+    assert!(fx.ws.jobs().wait_idle(Duration::from_secs(30)));
+
+    // An unregistered mode is refused, never guessed.
+    let (status, body) = fx
+        .call(
+            "GET",
+            &format!("/api/search?q={}&mode=magic", percent_encode("سایه")),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+    assert_eq!(body["error"]["field"], "mode");
+
+    // No embedding model yet: status is clear, semantic answers empty
+    // with the status, hybrid answers lexically and says why.
+    let (status, body) = fx.call("GET", "/api/search/index", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["semantic_index"]["model"], Value::Null);
+    assert_eq!(body["semantic_index"]["indexed_chunks"], 0);
+    assert!(body["semantic_index"]["missing_chunks"].as_u64().unwrap() > 0);
+    let (status, body) = fx
+        .call(
+            "GET",
+            &format!("/api/search?q={}&mode=semantic", percent_encode("سایه")),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mode"], "semantic");
+    assert_eq!(body["hits"].as_array().unwrap().len(), 0);
+    assert_eq!(body["model_error"]["code"], "no_model");
+    let (status, body) = fx
+        .call(
+            "GET",
+            &format!("/api/search?q={}&mode=hybrid", percent_encode("کتاب")),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hits"][0]["path"], "کتاب.md");
+    assert_eq!(body["model_error"]["code"], "no_model");
+
+    // Choose the embedding model (separate from the generation model)
+    // and build the index explicitly.
+    let address = fake_embed_ollama();
+    fx.call(
+        "PUT",
+        "/api/settings/ollama-address",
+        Some(json!({"address": address})),
+    )
+    .await;
+    let (status, body) = fx
+        .call(
+            "PUT",
+            "/api/settings/ollama-embedding-model",
+            Some(json!({"model": "fake-embed"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["settings"]["ollama"]["embedding_model"], "fake-embed");
+    assert_eq!(body["settings"]["ollama"]["model"], Value::Null);
+    let (status, body) = fx.call("POST", "/api/search/index", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["semantic_indexing"]["chunks_indexed"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(body["semantic_indexing"]["dimension"], 3);
+    assert_eq!(body["semantic_indexing"]["model_error"], Value::Null);
+
+    let (_, body) = fx.call("GET", "/api/search/index", None).await;
+    assert_eq!(body["semantic_index"]["model"], "fake-embed");
+    assert!(body["semantic_index"]["indexed_chunks"].as_u64().unwrap() > 0);
+    assert_eq!(body["semantic_index"]["missing_chunks"], 0);
+    assert_eq!(body["semantic_index"]["stale_chunks"], 0);
+
+    // Semantic search finds the shadow note with its cosine and the
+    // exact fragment; hybrid keeps both score parts.
+    let (status, body) = fx
+        .call(
+            "GET",
+            &format!(
+                "/api/search?q={}&mode=semantic",
+                percent_encode("سایه‌ای تاریک")
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hits"][0]["path"], "سایه.md");
+    assert!((body["hits"][0]["semantic_score"].as_f64().unwrap() - 1.0).abs() < 1e-9);
+    assert!(body["hits"][0]["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["fragment"] == "سایهٔ خط‌خطی روی دیوار افتاد."));
+    let (status, body) = fx
+        .call(
+            "GET",
+            &format!("/api/search?q={}&mode=hybrid", percent_encode("کتاب")),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hits"][0]["path"], "کتاب.md");
+    assert!(body["hits"][0]["lexical_score"].as_f64().unwrap() > 0.0);
+    assert!(body["hits"][0]["semantic_score"].as_f64().unwrap() > 0.0);
+
+    // Lexical search is unchanged and carries no semantic score.
+    let (status, body) = fx
+        .call(
+            "GET",
+            &format!("/api/search?q={}", percent_encode("کتاب")),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mode"], "lexical");
+    assert_eq!(body["hits"][0]["semantic_score"], Value::Null);
+}

@@ -349,3 +349,55 @@ fn the_page_has_a_motifs_section() {
         assert!(PAGE.contains(&format!("\"{key}\"")), "no catalog key {key}");
     }
 }
+
+#[test]
+fn the_page_has_semantic_search_controls() {
+    // DEC-025: a mode toggle (واژگانی/معنایی/ترکیبی), an explicit
+    // index button with a status line, and a separate embedding-model
+    // setting. All bilingual, controls lockable.
+    for id in [
+        "search-mode-select",
+        "semantic-index-button",
+        "semantic-status",
+        "embedding-model-select",
+        "active-embedding-model",
+    ] {
+        assert!(
+            PAGE.contains(&format!("id=\"{id}\"")),
+            "the page has no #{id}"
+        );
+    }
+    for endpoint in ["/api/search/index", "/api/settings/ollama-embedding-model"] {
+        assert!(PAGE.contains(endpoint), "the page never calls {endpoint}");
+    }
+    assert!(
+        PAGE.contains("&mode="),
+        "the page never sends the search mode"
+    );
+    for key in [
+        "search_mode",
+        "search_mode_lexical",
+        "search_mode_semantic",
+        "search_mode_hybrid",
+        "search_semantic_score",
+        "semantic_index_button",
+        "semantic_indexing",
+        "semantic_index_done",
+        "semantic_status",
+        "semantic_status_no_model",
+        "semantic_status_empty",
+        "active_embedding_model",
+        "choose_embedding_model",
+        "embedding_model_hint",
+        "error_semantic_no_model",
+        "error_semantic_model_unreachable",
+        "error_semantic_model_http",
+        "error_semantic_model_malformed",
+    ] {
+        assert!(PAGE.contains(&format!("\"{key}\"")), "no catalog key {key}");
+    }
+    // The Persian mode names are the author's words for the three modes.
+    for word in ["واژگانی", "معنایی", "ترکیبی"] {
+        assert!(PAGE.contains(word), "no Persian mode name {word}");
+    }
+}

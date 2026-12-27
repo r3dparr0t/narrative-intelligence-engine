@@ -41,6 +41,16 @@
 //! whole index's idf, and hits carry story-membership annotation filled in by the
 //! composition root, never by the backend.
 //!
+//! Semantic retrieval (DEC-025) is the separate optional layer
+//! ARCHITECTURE §2.7 names: [`semantic_hits`] ranks stored chunk
+//! vectors by cosine similarity (brute force; the composition root
+//! bounds how many chunks exist, and an approximate-nearest-neighbour
+//! backend can replace this behind the same shape), and
+//! [`fuse_hybrid`] merges a lexical and a semantic ranking by
+//! reciprocal rank, keeping each signal's own score on the hit.
+//! Semantic matches carry the chunk's exact source fragment, like
+//! lexical matches carry theirs; nothing synthetic is ever shown.
+//!
 //! ```
 //! use nie_domain::{DecodedSource, DocumentId, RawSource, RevisionId};
 //! use nie_search::{InvertedIndex, SearchBackend, SearchDocument};
@@ -69,6 +79,13 @@ use nie_domain::{DecodedSource, DocumentId, MembershipRole, OffsetMapError, Revi
 /// How faithfully a match's fragment reproduces its source (contract §4).
 pub use nie_domain::Fidelity;
 use nie_normalize::{normalize_text, Normalizer, NormalizerPolicy};
+
+mod semantic;
+
+pub use semantic::{
+    cosine_similarity, fuse_hybrid, semantic_hits, EmbeddedChunk,
+    MAX_SEMANTIC_MATCHES_PER_DOCUMENT, RRF_K,
+};
 
 /// Most matches shown for one document; the true total is in [`SearchHit::match_count`].
 pub const MAX_MATCHES_PER_DOCUMENT: usize = 5;
@@ -153,12 +170,20 @@ pub struct SearchHit {
     pub path: String,
     /// Display title, when known.
     pub title: Option<String>,
-    /// `lexical_score + heading_boost`.
+    /// `lexical_score + heading_boost` for a lexical hit; the best
+    /// chunk's cosine for a semantic hit; the reciprocal-rank fusion
+    /// score for a hybrid hit (DEC-025). The parts below always say
+    /// which signal contributed what — scores are never merged opaquely
+    /// (ARCHITECTURE §2.7).
     pub score: f64,
-    /// The lexical part of the score (see the crate formula).
+    /// The lexical part of the score (see the crate formula); zero for
+    /// a hit only semantic retrieval found.
     pub lexical_score: f64,
     /// The structural (heading) part of the score, reported separately.
     pub heading_boost: f64,
+    /// The best chunk's cosine similarity, when semantic retrieval
+    /// contributed this hit (DEC-025); `None` for a purely lexical hit.
+    pub semantic_score: Option<f64>,
     /// Up to [`MAX_MATCHES_PER_DOCUMENT`] matches, heading matches first in
     /// selection, then shown in source order.
     pub matches: Vec<SearchMatch>,
@@ -672,6 +697,7 @@ impl SearchBackend for InvertedIndex {
                     score,
                     lexical_score: lexical,
                     heading_boost: boost,
+                    semantic_score: None,
                     matches: selected,
                     match_count,
                     stories: Vec::new(),

@@ -96,12 +96,17 @@
     <p class="muted" data-i18n="search_hint"></p>
     <div class="row">
       <input id="search-input" class="grow" type="search" data-i18n-placeholder="search_placeholder">
+      <select id="search-mode-select" data-i18n-title="search_mode"></select>
       <select id="search-story-select" data-i18n-title="search_story_filter"></select>
       <select id="search-role-select" data-i18n-title="search_role_filter"></select>
       <button id="search-button" type="button" class="primary" data-i18n="search_button">Search</button>
     </div>
     <p id="search-status" class="muted" aria-live="polite"></p>
     <ul id="search-results"></ul>
+    <div class="row">
+      <button id="semantic-index-button" type="button" data-i18n="semantic_index_button">Build semantic index</button>
+    </div>
+    <p id="semantic-status" class="muted" aria-live="polite"></p>
   </section>
 
   <section id="stories-card">
@@ -170,6 +175,12 @@
         <select id="model-select" class="grow ltr" dir="ltr"></select>
         <button id="model-refresh" type="button" data-i18n="refresh_models">Refresh</button>
       </div>
+      <p class="muted"><span data-i18n="active_embedding_model"></span>: <span id="active-embedding-model" class="ltr" dir="ltr"></span></p>
+      <label for="embedding-model-select" data-i18n="choose_embedding_model">Choose an embedding model</label>
+      <div class="row">
+        <select id="embedding-model-select" class="grow ltr" dir="ltr"></select>
+      </div>
+      <p class="muted" data-i18n="embedding_model_hint"></p>
       <p id="ollama-status" class="muted"></p>
       <ul id="ollama-attempts" class="muted"></ul>
     </div>
@@ -313,6 +324,24 @@ const CATALOGS = {
     "search_role_filter": "Limit to a role",
     "search_all_stories": "All stories",
     "search_all_roles": "All roles",
+    "search_mode": "Search mode",
+    "search_mode_lexical": "By words",
+    "search_mode_semantic": "By meaning",
+    "search_mode_hybrid": "Both",
+    "search_semantic_score": "meaning alike {percent}%",
+    "semantic_index_button": "Build semantic index",
+    "semantic_indexing": "Building the semantic index… (a model may take a while)",
+    "semantic_index_done": "Semantic index built: {indexed} new chunks indexed, {skipped} unchanged chunks left as they were.",
+    "semantic_status": "Embedding model {model}: {indexed} chunks indexed, {missing} still missing, {stale} stale (ignored).",
+    "semantic_status_no_model": "No embedding model is chosen, so search by meaning is not set up. Choose one in the settings.",
+    "semantic_status_empty": "The semantic index is empty; build it with the button above.",
+    "active_embedding_model": "Active embedding model",
+    "choose_embedding_model": "Choose an embedding model",
+    "embedding_model_hint": "For search by meaning, separate from the extraction model. Choose a multilingual model that understands Persian well. The index is built only when you press its button, and note text is sent to this Ollama.",
+    "error_semantic_no_model": "No embedding model is chosen.",
+    "error_semantic_model_unreachable": "Ollama did not answer, so search by meaning did not run.",
+    "error_semantic_model_http": "Ollama refused the embedding model (is it installed?).",
+    "error_semantic_model_malformed": "Ollama's answer was not understood, so search by meaning did not run.",
     "hit_in_story": "in the story {label} ({role})",
     "role_primary": "primary",
     "role_frame": "frame",
@@ -506,6 +535,24 @@ const CATALOGS = {
     "search_role_filter": "محدود به یک نقش",
     "search_all_stories": "همهٔ داستان‌ها",
     "search_all_roles": "همهٔ نقش‌ها",
+    "search_mode": "شیوهٔ جست‌وجو",
+    "search_mode_lexical": "واژگانی",
+    "search_mode_semantic": "معنایی",
+    "search_mode_hybrid": "ترکیبی",
+    "search_semantic_score": "همانندی معنایی {percent}٪",
+    "semantic_index_button": "ساختن نمایهٔ معنایی",
+    "semantic_indexing": "در حال ساختن نمایهٔ معنایی… (مدل ممکن است کمی طول بکشد)",
+    "semantic_index_done": "نمایهٔ معنایی ساخته شد: {indexed} بخش تازه نمایه شد و {skipped} بخشِ بی‌تغییر دست‌نخورده ماند.",
+    "semantic_status": "مدل معنایی {model}: {indexed} بخش نمایه شده، {missing} بخش مانده، {stale} بخش کهنه (نادیده گرفته می‌شود).",
+    "semantic_status_no_model": "مدل معنایی انتخاب نشده است؛ جست‌وجوی معنایی راه نیفتاده. از تنظیمات یک مدل embedding انتخاب کنید.",
+    "semantic_status_empty": "نمایهٔ معنایی خالی است؛ دکمهٔ ساختن نمایه را بزنید.",
+    "active_embedding_model": "مدل معنایی فعال",
+    "choose_embedding_model": "مدل معنایی (embedding) را انتخاب کنید",
+    "embedding_model_hint": "برای جست‌وجوی معنایی است و از مدل استخراج جداست؛ مدلی چندزبانه که فارسی را خوب بفهمد انتخاب کنید. نمایه فقط وقتی خودتان دکمه‌اش را بزنید ساخته می‌شود و متن یادداشت‌ها به همین Ollama فرستاده می‌شود.",
+    "error_semantic_no_model": "مدل معنایی انتخاب نشده است.",
+    "error_semantic_model_unreachable": "Ollama پاسخ نداد؛ جست‌وجوی معنایی انجام نشد.",
+    "error_semantic_model_http": "Ollama مدل معنایی را نپذیرفت (نصب است؟).",
+    "error_semantic_model_malformed": "پاسخ Ollama فهمیده نشد؛ جست‌وجوی معنایی انجام نشد.",
     "hit_in_story": "در داستان {label} ({role})",
     "role_primary": "اصلی",
     "role_frame": "قاب",
@@ -618,6 +665,10 @@ let folderHere = null;     // folder browser: {path, parent, home, folders}
 let searchAnswer = null;   // last /api/search answer, kept across language switches
 let searchStoryId = "";    // story filter selection ("" = all stories), survives language switches
 let searchRole = "";       // role filter selection ("" = all roles)
+let searchMode = "lexical"; // ranking mode: lexical, semantic or hybrid (DEC-025)
+let semanticStatus = null;  // last /api/search/index answer
+let indexing = false;       // a semantic indexing request is in flight
+let semanticStatusText = null; // indexing outcome, kept across re-renders
 let storiesAnswer = null;  // last /api/stories answer, kept across language switches
 let hypothesesAnswer = null;  // last /api/hypotheses answer (the pending queue)
 let candidatesAnswer = null;  // last /api/membership-candidates answer (the pending queue)
@@ -690,6 +741,7 @@ function applyLanguage(next) {
   document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
   render();
   renderSearch();
+  renderSemanticStatus();
   renderStories();
   renderHypotheses();
   renderCandidates();
@@ -738,6 +790,7 @@ function render() {
   $("story-create-button").disabled = locked;
   document.querySelectorAll(".hypothesis-decide, .candidate-decide, .entity-decide").forEach((el) => { el.disabled = locked || extracting; });
   $("entities-extract-button").disabled = locked || extracting || !state.vault;
+  $("semantic-index-button").disabled = locked || extracting || indexing || !state.vault;
   $("start-button").disabled = jobActive() || !state.vault;
   $("pause-button").disabled = job.state !== "running";
   $("resume-button").disabled = job.state !== "paused";
@@ -751,7 +804,7 @@ function render() {
   $("port-differs").textContent = state.runtime.port_differs
     ? t("port_differs", { saved: num(settings.port), runtime: num(state.runtime.port) }) : "";
   $("locked-reason").hidden = !locked;
-  for (const id of ["language-select", "model-select", "ollama-address", "ollama-address-save",
+  for (const id of ["language-select", "model-select", "embedding-model-select", "ollama-address", "ollama-address-save",
                     "vault-path", "vault-browse", "vault-use", "moved-same", "moved-different",
                     "port-input", "port-apply", "folder-use"]) {
     $(id).disabled = locked;
@@ -766,10 +819,7 @@ function modelLabel(model) {
   const extra = [model.parameter_size, model.quantization].filter(Boolean).join(" ");
   return model.name + " (" + size + (extra ? ", " + extra : "") + ")";
 }
-function renderOllama() {
-  const active = state ? state.settings.ollama.model : null;
-  $("active-model").textContent = active || t("no_model_chosen");
-  const select = $("model-select");
+function fillModelSelect(select, active, installed) {
   const chosen = document.activeElement === select ? select.value : (active || "");
   select.innerHTML = "";
   const none = document.createElement("option");
@@ -782,7 +832,7 @@ function renderOllama() {
     option.textContent = modelLabel(model);
     select.appendChild(option);
   }
-  if (active && ollama && ollama.found && ollama.active_model_installed === false) {
+  if (active && ollama && ollama.found && installed === false) {
     const option = document.createElement("option");
     option.value = active;
     option.textContent = active + " — " + t("model_not_installed");
@@ -790,6 +840,15 @@ function renderOllama() {
   }
   select.value = chosen;
   if (state) select.disabled = state.locked;
+}
+function renderOllama() {
+  const active = state ? state.settings.ollama.model : null;
+  $("active-model").textContent = active || t("no_model_chosen");
+  fillModelSelect($("model-select"), active, ollama && ollama.active_model_installed);
+  const embedding = state ? state.settings.ollama.embedding_model : null;
+  $("active-embedding-model").textContent = embedding || t("no_model_chosen");
+  fillModelSelect($("embedding-model-select"), embedding,
+    ollama && ollama.embedding_model_installed);
 
   $("privacy-warning").hidden = !(ollama && ollama.privacy_warning);
   $("ollama-status").textContent = !ollama ? t("ollama_searching")
@@ -810,7 +869,10 @@ function renderOllama() {
 async function loadState() {
   const wasActive = jobActive();
   state = await api("GET", "/api/state");
-  if (wasActive && !jobActive()) { loadHypotheses().catch(showError); loadCandidates().catch(showError); }
+  if (wasActive && !jobActive()) {
+    loadHypotheses().catch(showError); loadCandidates().catch(showError);
+    loadSemanticStatus().catch(showError);
+  }
   const wanted = state.settings.language || browserLanguage();
   if (wanted !== lang) applyLanguage(wanted); else render();
 }
@@ -881,6 +943,13 @@ $("model-refresh").addEventListener("click", () => { clearError(); loadOllama();
 $("model-select").addEventListener("change", (event) => act(async () => {
   await api("PUT", "/api/settings/ollama-model", { model: event.target.value || null });
   await loadState();
+  notice(t("saved"));
+}));
+$("embedding-model-select").addEventListener("change", (event) => act(async () => {
+  await api("PUT", "/api/settings/ollama-embedding-model", { model: event.target.value || null });
+  await loadState();
+  semanticStatusText = null;
+  await loadSemanticStatus();
   notice(t("saved"));
 }));
 $("ollama-address-save").addEventListener("click", () => act(async () => {
@@ -974,9 +1043,14 @@ function renderSearch() {
   list.innerHTML = "";
   if (!searchAnswer) return;
   const documents = num(searchAnswer.documents_searched);
-  $("search-status").textContent = searchAnswer.hits.length === 0
+  let status = searchAnswer.hits.length === 0
     ? t("search_no_results", { documents })
     : t("search_found", { count: num(searchAnswer.hits.length), documents });
+  if (searchAnswer.model_error) {
+    status += " " + (CATALOGS[lang]["error_semantic_" + searchAnswer.model_error.code] ||
+      searchAnswer.model_error.message);
+  }
+  $("search-status").textContent = status;
   for (const hit of searchAnswer.hits) {
     const li = document.createElement("li");
     const title = document.createElement("div");
@@ -990,8 +1064,12 @@ function renderSearch() {
     path.dir = "ltr";
     path.textContent = hit.path;
     meta.appendChild(path);
-    meta.appendChild(document.createTextNode(
-      " · " + t("search_matches", { count: num(hit.match_count) })));
+    let metaText = " · " + t("search_matches", { count: num(hit.match_count) });
+    if (hit.semantic_score !== null && hit.semantic_score !== undefined) {
+      metaText += " · " + t("search_semantic_score",
+        { percent: num(Math.round(hit.semantic_score * 100)) });
+    }
+    meta.appendChild(document.createTextNode(metaText));
     li.appendChild(meta);
     for (const story of hit.stories || []) {
       const line = document.createElement("div");
@@ -1013,15 +1091,28 @@ async function runSearch() {
     return;
   }
   $("search-status").textContent = t("searching");
-  let path = "/api/search?q=" + encodeURIComponent(query);
+  let path = "/api/search?q=" + encodeURIComponent(query) + "&mode=" + searchMode;
   if (searchStoryId) path += "&story=" + encodeURIComponent(searchStoryId);
   if (searchRole) path += "&role=" + encodeURIComponent(searchRole);
   searchAnswer = await api("GET", path);
+  if (searchAnswer.semantic_status) {
+    semanticStatus = searchAnswer.semantic_status;
+    renderSemanticStatus();
+  }
   renderSearch();
 }
 // The story dropdown is populated from /api/stories (DEC-021); the selection
 // is kept in a variable so language switches and story reloads preserve it.
 function renderSearchFilters() {
+  const modeSelect = $("search-mode-select");
+  modeSelect.innerHTML = "";
+  for (const mode of ["lexical", "semantic", "hybrid"]) {
+    const option = document.createElement("option");
+    option.value = mode;
+    option.textContent = t("search_mode_" + mode);
+    modeSelect.appendChild(option);
+  }
+  modeSelect.value = searchMode;
   const storySelect = $("search-story-select");
   storySelect.innerHTML = "";
   const allStories = document.createElement("option");
@@ -1050,6 +1141,10 @@ function renderSearchFilters() {
   }
   roleSelect.value = searchRole;
 }
+$("search-mode-select").addEventListener("change", (event) => {
+  searchMode = event.target.value;
+  if ($("search-input").value.trim()) act(runSearch);
+});
 $("search-story-select").addEventListener("change", (event) => {
   searchStoryId = event.target.value;
   if ($("search-input").value.trim()) act(runSearch);
@@ -1062,6 +1157,59 @@ $("search-button").addEventListener("click", () => act(runSearch));
 $("search-input").addEventListener("keydown", (event) => {
   if (event.key === "Enter") act(runSearch);
 });
+
+// ---- semantic index (DEC-025) ---------------------------------------------------
+// The status line says plainly whether search by meaning is set up:
+// no model, empty index, or indexed/missing/stale chunk counts.
+function renderSemanticStatus() {
+  const line = $("semantic-status");
+  if (semanticStatusText) { line.textContent = semanticStatusText; return; }
+  if (!semanticStatus || !state || !state.vault) { line.textContent = ""; return; }
+  if (!semanticStatus.model) { line.textContent = t("semantic_status_no_model"); return; }
+  let text = t("semantic_status", {
+    model: semanticStatus.model,
+    indexed: num(semanticStatus.indexed_chunks),
+    missing: num(semanticStatus.missing_chunks),
+    stale: num(semanticStatus.stale_chunks),
+  });
+  if (semanticStatus.indexed_chunks === 0) text += " " + t("semantic_status_empty");
+  line.textContent = text;
+}
+async function loadSemanticStatus() {
+  try {
+    const answer = await api("GET", "/api/search/index");
+    semanticStatus = answer.semantic_index;
+  } catch (error) {
+    if (error.code !== "no_vault") throw error;
+    semanticStatus = null;
+  }
+  renderSemanticStatus();
+}
+$("semantic-index-button").addEventListener("click", () => act(async () => {
+  indexing = true;
+  semanticStatusText = t("semantic_indexing");
+  renderSemanticStatus();
+  render();
+  try {
+    const answer = await api("POST", "/api/search/index", {});
+    const report = answer.semantic_indexing;
+    let status = t("semantic_index_done", {
+      indexed: num(report.chunks_indexed),
+      skipped: num(report.chunks_skipped),
+    });
+    if (report.model_error) {
+      status += " " + (CATALOGS[lang]["error_semantic_" + report.model_error.code] ||
+        report.model_error.message);
+    }
+    semanticStatusText = null;
+    await loadSemanticStatus();
+    semanticStatusText = status;
+    renderSemanticStatus();
+  } finally {
+    indexing = false;
+    render();
+  }
+}));
 
 // ---- stories (DEC-018) ------------------------------------------------------------
 // Minimal on purpose: list and create. Membership, merge and split live in the
@@ -1404,6 +1552,7 @@ function renderEntities() {
     document.querySelectorAll(".entity-decide")
       .forEach((el) => { el.disabled = state.locked || extracting; });
     $("entities-extract-button").disabled = state.locked || extracting || !state.vault;
+    $("semantic-index-button").disabled = state.locked || extracting || indexing || !state.vault;
   }
 }
 async function loadEntities() {
@@ -1536,6 +1685,7 @@ async function loadHypotheses() {
     loadHypotheses().catch(showError);
     loadCandidates().catch(showError);
     loadEntities().catch(showError);
+    loadSemanticStatus().catch(showError);
   } catch (error) {
     showError(error);
   }

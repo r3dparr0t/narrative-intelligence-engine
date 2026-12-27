@@ -9,7 +9,10 @@ use nie_storage::StoredRoot;
 
 use crate::app::{App, AppConfig, AppError};
 use crate::jobs::{JobController, JobError, JobStatus};
-use crate::search::{build_index, current_key, run, story_scope, IndexKey};
+use crate::search::{annotate, build_index, current_key, run, story_scope, IndexKey, StoryScope};
+use crate::semantic::{
+    SearchMode, SearchOutcome, SemanticIndexReport, SemanticModelError, SemanticStatus,
+};
 use crate::settings::{load_or_default, save_settings, Language, Settings, SettingsError};
 use crate::story::{HumanJudgement, StoryView};
 use nie_domain::{
@@ -45,6 +48,16 @@ pub enum WorkspaceError {
     /// No vault has been chosen yet.
     #[error("no vault is chosen yet")]
     NoActiveVault,
+    /// Semantic search cannot run: no embedding model is chosen, or
+    /// Ollama did not answer for it (DEC-025). The code is the stable
+    /// one the page localizes, as extraction reports.
+    #[error("{message}")]
+    ModelUnavailable {
+        /// Stable code (`no_model`, `model_unreachable`, ...).
+        code: &'static str,
+        /// Detail for the author.
+        message: String,
+    },
     /// "Moved" was claimed, but the vault's current folder still exists. Choosing another
     /// folder is switching vaults, not moving one.
     #[error("the vault's folder {0} still exists; choose the folder as a different vault instead")]
@@ -71,11 +84,12 @@ pub struct Workspace {
     /// The derived search index and what it was built from (DEC-017). Rebuilt whenever
     /// the key changes; never authoritative.
     search_cache: Mutex<Option<(IndexKey, Arc<InvertedIndex>)>>,
-    /// An entity/relation extraction is running (DEC-023). It runs on its
-    /// own store connection so the page stays responsive while a model
-    /// thinks; judgement writes and job starts refuse meanwhile, and
-    /// extraction itself refuses while a job runs.
-    extracting: AtomicBool,
+    /// Author-triggered model work is running: entity/relation
+    /// extraction (DEC-023) or semantic indexing (DEC-025). It runs on
+    /// its own store connection so the page stays responsive while a
+    /// model thinks; judgement writes and job starts refuse meanwhile,
+    /// and the work itself refuses while a job runs.
+    model_busy: AtomicBool,
 }
 
 impl Workspace {
@@ -104,7 +118,7 @@ impl Workspace {
             }),
             jobs: JobController::new(),
             search_cache: Mutex::new(None),
-            extracting: AtomicBool::new(false),
+            model_busy: AtomicBool::new(false),
         })
     }
 
@@ -197,6 +211,20 @@ impl Workspace {
         })
     }
 
+    /// Choose the Ollama embedding model for semantic retrieval
+    /// (DEC-025), separate from the generation model, or `None` for
+    /// none. Changing it does not delete the old model's vectors;
+    /// they become stale and the status says re-indexing is needed.
+    pub fn change_ollama_embedding_model(
+        &self,
+        model: Option<String>,
+    ) -> Result<Settings, WorkspaceError> {
+        self.change("Ollama embedding model", |_, next| {
+            next.ollama.embedding_model = model;
+            Ok(())
+        })
+    }
+
     /// Work on the vault at `path` from now on. The canonical path identifies a vault: a known
     /// folder switches to that vault with its history, a new folder starts a new one
     /// (PRODUCT_REQUIREMENTS UI-9).
@@ -239,7 +267,7 @@ impl Workspace {
 
     /// Start the analysis job on the active vault. Returns the job's number.
     pub fn start_job(&self) -> Result<u64, WorkspaceError> {
-        if self.extracting.load(Ordering::SeqCst) {
+        if self.model_busy.load(Ordering::SeqCst) {
             return Err(WorkspaceError::Locked {
                 what: "analysis job",
             });
@@ -306,7 +334,18 @@ impl Workspace {
             .ok_or(WorkspaceError::NoActiveVault)?;
         let app = App::open(self.config.clone())?;
         let scope = story_scope(&app, story, role)?;
-        let key = current_key(&app, vault)?;
+        self.lexical(&app, vault, query, &scope)
+    }
+
+    /// The lexical search over the cached derived index (DEC-017).
+    fn lexical(
+        &self,
+        app: &App,
+        vault: SourceRootId,
+        query: &str,
+        scope: &StoryScope,
+    ) -> Result<SearchResults, WorkspaceError> {
+        let key = current_key(app, vault)?;
         let index = {
             let mut cache = self
                 .search_cache
@@ -315,13 +354,182 @@ impl Workspace {
             match &*cache {
                 Some((cached_key, index)) if *cached_key == key => Arc::clone(index),
                 _ => {
-                    let (built_key, index) = build_index(&app, vault)?;
+                    let (built_key, index) = build_index(app, vault)?;
                     *cache = Some((built_key, Arc::clone(&index)));
                     index
                 }
             }
         };
-        Ok(run(&index, query, &scope))
+        Ok(run(&index, query, scope))
+    }
+
+    /// Search in one of the three modes (DEC-025): lexical as before,
+    /// semantic cosine over the embedding index, or hybrid
+    /// reciprocal-rank fusion of both. The story/role filter and
+    /// membership annotation apply identically in every mode
+    /// (DEC-021). Read-only and unlocked while a job runs, like
+    /// lexical search; the semantic part reads the committed store
+    /// and asks the chosen embedding model to embed the query — note
+    /// text (the query) goes to that Ollama, under the same privacy
+    /// warning as generation.
+    ///
+    /// An empty semantic index answers empty with its status, never
+    /// fake results, and does not call the model. A semantic search
+    /// whose model then fails is refused with the stable code; a
+    /// hybrid search in that state answers lexically and reports the
+    /// failure in the outcome.
+    pub fn search_mode(
+        &self,
+        query: &str,
+        mode: SearchMode,
+        story: Option<StoryId>,
+        role: Option<MembershipRole>,
+    ) -> Result<SearchOutcome, WorkspaceError> {
+        let (vault, settings) = {
+            let state = self.lock();
+            let vault = state
+                .settings
+                .active_vault
+                .ok_or(WorkspaceError::NoActiveVault)?;
+            (vault, state.settings.clone())
+        };
+        if mode == SearchMode::Lexical {
+            return Ok(SearchOutcome {
+                mode,
+                results: self.search_filtered(query, story, role)?,
+                semantic_status: None,
+                model_error: None,
+            });
+        }
+        let app = App::open(self.config.clone())?;
+        let scope = story_scope(&app, story, role)?;
+        let embedding_model = settings.ollama.embedding_model.clone();
+        let status = app.semantic_status(vault, embedding_model.as_deref())?;
+        let mut model_error: Option<SemanticModelError> = None;
+        let semantic = if status.indexed_chunks == 0 {
+            if embedding_model.is_none() {
+                model_error = Some(SemanticModelError {
+                    code: "no_model",
+                    message: "no embedding model is chosen; semantic retrieval is not set up"
+                        .to_string(),
+                });
+            }
+            None
+        } else {
+            let model = embedding_model.clone().unwrap_or_default();
+            let (address, model) = resolve_ollama(&settings, &model);
+            match app.semantic_search(vault, query, &address, &model, scope.eligible()) {
+                Ok(found) => Some(found),
+                Err(error) if mode == SearchMode::Semantic => {
+                    return Err(WorkspaceError::ModelUnavailable {
+                        code: error.code,
+                        message: error.message,
+                    });
+                }
+                Err(error) => {
+                    model_error = Some(error);
+                    None
+                }
+            }
+        };
+        let results = match (mode, semantic) {
+            (SearchMode::Semantic, Some((hits, documents))) => {
+                let mut results = SearchResults {
+                    query_terms: Vec::new(),
+                    hits,
+                    documents_searched: documents,
+                };
+                annotate(&mut results, &scope);
+                results
+            }
+            (SearchMode::Semantic, None) => SearchResults {
+                query_terms: Vec::new(),
+                hits: Vec::new(),
+                documents_searched: status.documents,
+            },
+            (_, Some((hits, _))) => {
+                let lexical = self.lexical(&app, vault, query, &scope)?;
+                // The lexical hits are already annotated; annotate the
+                // fused list again so semantic-only hits carry their
+                // memberships too (annotation replaces, never stacks).
+                let mut fused = nie_search::fuse_hybrid(lexical, hits);
+                annotate(&mut fused, &scope);
+                fused
+            }
+            (_, None) => self.lexical(&app, vault, query, &scope)?,
+        };
+        Ok(SearchOutcome {
+            mode,
+            results,
+            semantic_status: Some(status),
+            model_error,
+        })
+    }
+
+    /// The semantic index status for the active vault and the chosen
+    /// embedding model (DEC-025). Read-only, like search.
+    pub fn semantic_status(&self) -> Result<SemanticStatus, WorkspaceError> {
+        let (vault, model) = {
+            let state = self.lock();
+            let vault = state
+                .settings
+                .active_vault
+                .ok_or(WorkspaceError::NoActiveVault)?;
+            (vault, state.settings.ollama.embedding_model.clone())
+        };
+        let app = App::open(self.config.clone())?;
+        Ok(app.semantic_status(vault, model.as_deref())?)
+    }
+
+    /// Build or refresh the embedding index of the active vault
+    /// (DEC-025): explicit and author-triggered, never part of
+    /// ingest. Locked while a job runs, and judgement writes and job
+    /// starts are locked while it runs; it works on its own store
+    /// connection so state polling stays responsive. With no
+    /// embedding model chosen, or Ollama unreachable, the report
+    /// carries the stable model error and nothing is indexed.
+    pub fn index_embeddings(&self) -> Result<SemanticIndexReport, WorkspaceError> {
+        let (vault, settings) = {
+            let state = self.lock();
+            if self.jobs.is_busy() {
+                return Err(WorkspaceError::Locked {
+                    what: "semantic indexing",
+                });
+            }
+            let vault = state
+                .settings
+                .active_vault
+                .ok_or(WorkspaceError::NoActiveVault)?;
+            (vault, state.settings.clone())
+        };
+        if self
+            .model_busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(WorkspaceError::Locked {
+                what: "semantic indexing",
+            });
+        }
+        struct ModelBusyGuard<'a>(&'a AtomicBool);
+        impl Drop for ModelBusyGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _guard = ModelBusyGuard(&self.model_busy);
+        let ollama = settings
+            .ollama
+            .embedding_model
+            .as_deref()
+            .map(|model| resolve_ollama(&settings, model));
+        let mut app = App::open(self.config.clone())?;
+        Ok(app.index_embeddings(
+            vault,
+            ollama
+                .as_ref()
+                .map(|(address, model)| (address.as_str(), model.as_str())),
+        )?)
     }
 
     /// Every story with its current memberships (DEC-018). Read-only, so it
@@ -339,7 +547,7 @@ impl Workspace {
         apply: impl FnOnce(&mut App) -> Result<T, AppError>,
     ) -> Result<T, WorkspaceError> {
         let mut state = self.lock();
-        if self.jobs.is_busy() || self.extracting.load(Ordering::SeqCst) {
+        if self.jobs.is_busy() || self.model_busy.load(Ordering::SeqCst) {
             return Err(WorkspaceError::Locked { what: "judgements" });
         }
         Ok(apply(&mut state.app)?)
@@ -533,7 +741,7 @@ impl Workspace {
             (vault, state.settings.clone())
         };
         if self
-            .extracting
+            .model_busy
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
@@ -541,41 +749,20 @@ impl Workspace {
                 what: "entity extraction",
             });
         }
-        struct ExtractingGuard<'a>(&'a AtomicBool);
-        impl Drop for ExtractingGuard<'_> {
+        struct ModelBusyGuard<'a>(&'a AtomicBool);
+        impl Drop for ModelBusyGuard<'_> {
             fn drop(&mut self) {
                 self.0.store(false, Ordering::SeqCst);
             }
         }
-        let _guard = ExtractingGuard(&self.extracting);
+        let _guard = ModelBusyGuard(&self.model_busy);
 
-        // Resolve where Ollama is only when a model is chosen: the
-        // configured address, else discovery like the settings probe.
-        let ollama = match &settings.ollama.model {
-            None => None,
-            Some(model) => {
-                let env_host = std::env::var("OLLAMA_HOST").ok();
-                let candidates = nie_ollama::candidate_addresses(
-                    settings.ollama.address.as_deref(),
-                    env_host.as_deref(),
-                );
-                let timeouts = nie_ollama::Timeouts {
-                    connect: Duration::from_secs(2),
-                    read: Duration::from_secs(5),
-                };
-                match nie_ollama::discover(&candidates, &timeouts) {
-                    nie_ollama::Discovery::Found { address, .. } => Some((address, model.clone())),
-                    nie_ollama::Discovery::NotFound { .. } => {
-                        // Hand extraction the first candidate so its report
-                        // carries the unreachable-model error with counts.
-                        candidates
-                            .into_iter()
-                            .next()
-                            .map(|address| (address, model.clone()))
-                    }
-                }
-            }
-        };
+        // Resolve where Ollama is only when a model is chosen.
+        let ollama = settings
+            .ollama
+            .model
+            .as_deref()
+            .map(|model| resolve_ollama(&settings, model));
         let mut app = App::open(self.config.clone())?;
         Ok(app.extract_entity_candidates(
             vault,
@@ -654,5 +841,30 @@ impl Workspace {
         judgement: &HumanJudgement,
     ) -> Result<(), WorkspaceError> {
         self.judgement_write(|app| app.reject_motif_candidate(candidate, judgement))
+    }
+}
+
+/// Where to ask Ollama for `model`: the configured address, else
+/// discovery like the settings probe. When nothing answers, the
+/// first candidate is handed back so the caller's report or refusal
+/// carries the unreachable-model error with its counts, instead of a
+/// bare "not found" here.
+fn resolve_ollama(settings: &Settings, model: &str) -> (String, String) {
+    let env_host = std::env::var("OLLAMA_HOST").ok();
+    let candidates =
+        nie_ollama::candidate_addresses(settings.ollama.address.as_deref(), env_host.as_deref());
+    let timeouts = nie_ollama::Timeouts {
+        connect: Duration::from_secs(2),
+        read: Duration::from_secs(5),
+    };
+    match nie_ollama::discover(&candidates, &timeouts) {
+        nie_ollama::Discovery::Found { address, .. } => (address, model.to_string()),
+        nie_ollama::Discovery::NotFound { .. } => (
+            candidates
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| nie_ollama::DEFAULT_ADDRESS.to_string()),
+            model.to_string(),
+        ),
     }
 }
