@@ -44,4 +44,6 @@ pub use nie_storage::{HypothesisDocument, HypothesisRecord, StoreError, StoredBl
 pub use nie_ingest::Phase;
 
 // Re-exported so the web layer can show search results without depending on the search crate.
-pub use nie_search::{Fidelity as SearchFidelity, SearchHit, SearchMatch, SearchResults};
+pub use nie_search::{
+    Fidelity as SearchFidelity, HitStory, SearchHit, SearchMatch, SearchResults,
+};

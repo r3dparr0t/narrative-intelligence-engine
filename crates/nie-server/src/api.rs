@@ -414,6 +414,13 @@ fn search_json(results: &SearchResults) -> Value {
                     nie_app::SearchFidelity::Synthetic => "synthetic",
                 },
                 "in_heading": m.in_heading,
+                "in_member_block": m.in_member_block,
+            })).collect::<Vec<_>>(),
+            "stories": hit.stories.iter().map(|story| json!({
+                "story_id": story.story_id.as_uuid().to_string(),
+                "label": story.label,
+                "role": story.role.as_str(),
+                "via_block": story.via_block,
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     })
@@ -421,7 +428,10 @@ fn search_json(results: &SearchResults) -> Value {
 
 /// `GET /api/search?q=...` — read-only, so it answers while a job runs too (DEC-017):
 /// it sees the store as of the last finished ingest. A missing `q` is a bad request;
-/// an empty one is an empty answer.
+/// an empty one is an empty answer. `story=<id>` restricts to that story's current
+/// members (merge partners included) and `role=<registered role>` to that role
+/// (DEC-021); an unknown story is 404 `unknown_story`, a malformed id or an
+/// unregistered role is 400 `invalid` with the field named.
 async fn get_search(
     State(app): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
@@ -429,10 +439,35 @@ async fn get_search(
     let Some(text) = query.get("q").cloned() else {
         return Err(ApiError::bad_request("`q` is missing"));
     };
+    let story = match query.get("story") {
+        None => None,
+        Some(raw) => Some(nie_app::StoryId::parse(raw).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{raw}` is not a story id"),
+            field: Some("story"),
+        })?),
+    };
+    let role = match query.get("role") {
+        None => None,
+        Some(raw) => Some(nie_app::MembershipRole::parse(raw).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{raw}` is not a registered membership role"),
+            field: Some("role"),
+        })?),
+    };
     let workspace = app.workspace().clone();
-    let results = tokio::task::spawn_blocking(move || workspace.search(&text))
-        .await
-        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "the search failed"))??;
+    let results =
+        tokio::task::spawn_blocking(move || workspace.search_filtered(&text, story, role))
+            .await
+            .map_err(|_| {
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal",
+                    "the search failed",
+                )
+            })??;
     Ok(Json(search_json(&results)))
 }
 

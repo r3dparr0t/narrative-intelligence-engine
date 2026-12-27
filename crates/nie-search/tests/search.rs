@@ -176,3 +176,27 @@ fn latin_case_is_folded_but_the_fragment_is_exact() {
     assert_eq!(results.hits[0].matches[0].fragment, "Ruriden");
     assert_eq!(results.hits[0].matches[0].fidelity, Fidelity::Exact);
 }
+
+#[test]
+fn filtered_search_applies_the_filter_before_the_hit_cap() {
+    // 60 documents match; the only eligible one would rank past the cap
+    // unfiltered, so a post-filter would starve it (DEC-021).
+    let mut documents: Vec<SearchDocument> = (0..59)
+        .map(|n| document(&format!("doc{n:02}.md"), "کتاب کتاب کتاب"))
+        .collect();
+    let eligible = document("eligible.md", "کتاب");
+    let eligible_id = eligible.document_id;
+    documents.push(eligible);
+    let index = index(documents);
+    assert_eq!(index.search("کتاب").hits.len(), nie_search::MAX_HITS);
+
+    let only: std::collections::BTreeSet<DocumentId> = [eligible_id].into_iter().collect();
+    let results = index.search_filtered("کتاب", Some(&only));
+    assert_eq!(paths(&results), vec!["eligible.md"]);
+    assert_eq!(results.documents_searched, 1);
+
+    // No filter is the unfiltered search, unchanged.
+    let unfiltered = index.search_filtered("کتاب", None);
+    assert_eq!(unfiltered.hits.len(), nie_search::MAX_HITS);
+    assert_eq!(unfiltered.documents_searched, 60);
+}

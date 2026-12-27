@@ -34,6 +34,7 @@
   #search-results { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .8rem; }
   #search-results .hit-title { font-weight: 600; }
   #search-results .hit-path { font-size: .88em; opacity: .75; }
+  #search-results .hit-story { font-size: .88em; opacity: .75; }
   #search-results .match { margin: .25rem 0; }
   #search-results mark { background: #f59e0b55; color: inherit; border-radius: .2rem; padding: 0 .1rem; }
   #stories-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .4rem; }
@@ -88,6 +89,8 @@
     <p class="muted" data-i18n="search_hint"></p>
     <div class="row">
       <input id="search-input" class="grow" type="search" data-i18n-placeholder="search_placeholder">
+      <select id="search-story-select" data-i18n-title="search_story_filter"></select>
+      <select id="search-role-select" data-i18n-title="search_role_filter"></select>
       <button id="search-button" type="button" class="primary" data-i18n="search_button">Search</button>
     </div>
     <p id="search-status" class="muted" aria-live="polite"></p>
@@ -273,6 +276,16 @@ const CATALOGS = {
     "search_no_results": "Nothing matched in {documents} notes.",
     "search_found": "{count} of {documents} notes matched.",
     "search_matches": "{count} matches",
+    "search_story_filter": "Limit to a story",
+    "search_role_filter": "Limit to a role",
+    "search_all_stories": "All stories",
+    "search_all_roles": "All roles",
+    "hit_in_story": "in the story {label} ({role})",
+    "role_primary": "primary",
+    "role_frame": "frame",
+    "role_embedded": "embedded",
+    "role_parallel": "parallel",
+    "role_excerpt": "excerpt",
     "stories": "Stories",
     "stories_hint": "A story is its own identity, not a folder or a file. Creating one is your decision, recorded as such.",
     "story_label_placeholder": "Story name…",
@@ -395,6 +408,16 @@ const CATALOGS = {
     "search_no_results": "در {documents} یادداشت چیزی پیدا نشد.",
     "search_found": "{count} یادداشت از {documents} یادداشت پیدا شد.",
     "search_matches": "{count} مورد",
+    "search_story_filter": "محدود به یک داستان",
+    "search_role_filter": "محدود به یک نقش",
+    "search_all_stories": "همهٔ داستان‌ها",
+    "search_all_roles": "همهٔ نقش‌ها",
+    "hit_in_story": "در داستان {label} ({role})",
+    "role_primary": "اصلی",
+    "role_frame": "قاب",
+    "role_embedded": "نهفته",
+    "role_parallel": "موازی",
+    "role_excerpt": "گزیده",
     "stories": "داستان‌ها",
     "stories_hint": "داستان هویت خودش را دارد؛ نه پوشه است و نه فایل. ساختنش تصمیم شماست و همان‌طور ثبت می‌شود.",
     "story_label_placeholder": "نام داستان…",
@@ -438,6 +461,8 @@ let ollama = null;         // last /api/ollama answer
 let vaultMissing = false;  // the active vault folder has disappeared (UI-9, item E)
 let folderHere = null;     // folder browser: {path, parent, home, folders}
 let searchAnswer = null;   // last /api/search answer, kept across language switches
+let searchStoryId = "";    // story filter selection ("" = all stories), survives language switches
+let searchRole = "";       // role filter selection ("" = all roles)
 let storiesAnswer = null;  // last /api/stories answer, kept across language switches
 let hypothesesAnswer = null;  // last /api/hypotheses answer (the pending queue)
 
@@ -802,6 +827,13 @@ function renderSearch() {
     meta.appendChild(document.createTextNode(
       " · " + t("search_matches", { count: num(hit.match_count) })));
     li.appendChild(meta);
+    for (const story of hit.stories || []) {
+      const line = document.createElement("div");
+      line.className = "hit-story";
+      line.textContent = t("hit_in_story",
+        { label: story.label, role: t("role_" + story.role) });
+      li.appendChild(line);
+    }
     for (const match of hit.matches) li.appendChild(matchLine(match));
     list.appendChild(li);
   }
@@ -815,9 +847,51 @@ async function runSearch() {
     return;
   }
   $("search-status").textContent = t("searching");
-  searchAnswer = await api("GET", "/api/search?q=" + encodeURIComponent(query));
+  let path = "/api/search?q=" + encodeURIComponent(query);
+  if (searchStoryId) path += "&story=" + encodeURIComponent(searchStoryId);
+  if (searchRole) path += "&role=" + encodeURIComponent(searchRole);
+  searchAnswer = await api("GET", path);
   renderSearch();
 }
+// The story dropdown is populated from /api/stories (DEC-021); the selection
+// is kept in a variable so language switches and story reloads preserve it.
+function renderSearchFilters() {
+  const storySelect = $("search-story-select");
+  storySelect.innerHTML = "";
+  const allStories = document.createElement("option");
+  allStories.value = "";
+  allStories.textContent = t("search_all_stories");
+  storySelect.appendChild(allStories);
+  for (const story of (storiesAnswer && storiesAnswer.stories) || []) {
+    const option = document.createElement("option");
+    option.value = story.id;
+    option.textContent = story.label;
+    storySelect.appendChild(option);
+  }
+  storySelect.value = searchStoryId;
+  if (storySelect.value !== searchStoryId) searchStoryId = storySelect.value;
+  const roleSelect = $("search-role-select");
+  roleSelect.innerHTML = "";
+  const allRoles = document.createElement("option");
+  allRoles.value = "";
+  allRoles.textContent = t("search_all_roles");
+  roleSelect.appendChild(allRoles);
+  for (const role of ["primary", "frame", "embedded", "parallel", "excerpt"]) {
+    const option = document.createElement("option");
+    option.value = role;
+    option.textContent = t("role_" + role);
+    roleSelect.appendChild(option);
+  }
+  roleSelect.value = searchRole;
+}
+$("search-story-select").addEventListener("change", (event) => {
+  searchStoryId = event.target.value;
+  if ($("search-input").value.trim()) act(runSearch);
+});
+$("search-role-select").addEventListener("change", (event) => {
+  searchRole = event.target.value;
+  if ($("search-input").value.trim()) act(runSearch);
+});
 $("search-button").addEventListener("click", () => act(runSearch));
 $("search-input").addEventListener("keydown", (event) => {
   if (event.key === "Enter") act(runSearch);
@@ -827,6 +901,7 @@ $("search-input").addEventListener("keydown", (event) => {
 // Minimal on purpose: list and create. Membership, merge and split live in the
 // API for now; the page does not half-build a review workflow.
 function renderStories() {
+  renderSearchFilters();
   const list = $("stories-list");
   list.innerHTML = "";
   if (!storiesAnswer) return;

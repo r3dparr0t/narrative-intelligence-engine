@@ -36,6 +36,11 @@
 //! descending, then path, then document id — the same query on the same index always
 //! returns the same order.
 //!
+//! [`SearchBackend::search_filtered`] restricts a search to an eligible-document set
+//! (story filtering, DEC-021): the filter applies before the hit cap, scores keep the
+//! whole index's idf, and hits carry story-membership annotation filled in by the
+//! composition root, never by the backend.
+//!
 //! ```
 //! use nie_domain::{DecodedSource, DocumentId, RawSource, RevisionId};
 //! use nie_search::{InvertedIndex, SearchBackend, SearchDocument};
@@ -59,7 +64,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::ops::Range;
 
-use nie_domain::{DecodedSource, DocumentId, OffsetMapError, RevisionId};
+use nie_domain::{DecodedSource, DocumentId, MembershipRole, OffsetMapError, RevisionId, StoryId};
 
 /// How faithfully a match's fragment reproduces its source (contract §4).
 pub use nie_domain::Fidelity;
@@ -116,6 +121,25 @@ pub struct SearchMatch {
     pub fidelity: Fidelity,
     /// The match lies inside a heading range.
     pub in_heading: bool,
+    /// The match lies inside a block that is a current story member
+    /// (DEC-021). The backend leaves this `false`; the composition root,
+    /// which knows the memberships, marks it after searching.
+    pub in_member_block: bool,
+}
+
+/// A current story membership of a hit document, for display context
+/// (DEC-021): «در داستان کاتب (اصلی)». Filled by the composition root,
+/// which reads memberships fresh at search time; backends leave it empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HitStory {
+    /// The story's identity.
+    pub story_id: StoryId,
+    /// The story's current label.
+    pub label: String,
+    /// The registered role of the membership.
+    pub role: MembershipRole,
+    /// The membership names a block of the document, not the document itself.
+    pub via_block: bool,
 }
 
 /// One document that matched, with its score broken into its parts.
@@ -140,6 +164,9 @@ pub struct SearchHit {
     pub matches: Vec<SearchMatch>,
     /// Total matches in the document, before the cap.
     pub match_count: usize,
+    /// Current story memberships of the document (DEC-021), filled by the
+    /// composition root after searching; empty from the backend itself.
+    pub stories: Vec<HitStory>,
 }
 
 /// The answer to one query.
@@ -187,6 +214,17 @@ impl From<OffsetMapError> for SearchError {
 pub trait SearchBackend {
     /// Search the indexed documents. An empty or punctuation-only query matches nothing.
     fn search(&self, query: &str) -> SearchResults;
+
+    /// Search only `eligible` documents when a set is given (DEC-021, story
+    /// filtering). The filter applies **before** ranking caps, so a filtered
+    /// search is never starved by ineligible hits; scores keep the whole
+    /// index's idf, so a hit's score is the same filtered or not.
+    /// `documents_searched` counts the eligible indexed documents.
+    fn search_filtered(
+        &self,
+        query: &str,
+        eligible: Option<&BTreeSet<DocumentId>>,
+    ) -> SearchResults;
 }
 
 #[derive(Debug, Clone)]
@@ -465,6 +503,14 @@ fn alternatives(query_runs: &[Vec<String>]) -> Vec<Vec<String>> {
 
 impl SearchBackend for InvertedIndex {
     fn search(&self, query: &str) -> SearchResults {
+        self.search_filtered(query, None)
+    }
+
+    fn search_filtered(
+        &self,
+        query: &str,
+        eligible: Option<&BTreeSet<DocumentId>>,
+    ) -> SearchResults {
         let normalized = normalize_text(query, &NormalizerPolicy::default());
         let query_runs: Vec<Vec<String>> = runs(&normalized)
             .iter()
@@ -475,8 +521,18 @@ impl SearchBackend for InvertedIndex {
                     .collect()
             })
             .collect();
-        let documents_searched = self.documents.len();
-        if query_runs.is_empty() || documents_searched == 0 {
+        // Idf always uses the whole index, so scores do not move when a
+        // filter is applied; `documents_searched` reports the eligible set.
+        let index_size = self.documents.len();
+        let documents_searched = match eligible {
+            None => index_size,
+            Some(eligible) => self
+                .documents
+                .iter()
+                .filter(|document| eligible.contains(&document.document_id))
+                .count(),
+        };
+        if query_runs.is_empty() || index_size == 0 {
             return SearchResults {
                 query_terms: Vec::new(),
                 hits: Vec::new(),
@@ -536,7 +592,7 @@ impl SearchBackend for InvertedIndex {
                                 .len()
                         })
                         .unwrap_or(0) as f64;
-                    let idf = (1.0 + documents_searched as f64 / df).ln();
+                    let idf = (1.0 + index_size as f64 / df).ln();
                     let body = body_tf as f64;
                     let weighted = body + HEADING_WEIGHT * heading_tf as f64;
                     lexical += idf * body / (1.0 + body);
@@ -550,6 +606,12 @@ impl SearchBackend for InvertedIndex {
                     *entry = (score, lexical, boost, alternative.clone());
                 }
             }
+        }
+
+        // The eligibility filter lands here, before matches are collected
+        // and before the hit cap, so it cannot be starved by other hits.
+        if let Some(eligible) = eligible {
+            best.retain(|document, _| eligible.contains(&self.documents[*document].document_id));
         }
 
         let mut hits: Vec<SearchHit> = best
@@ -570,6 +632,7 @@ impl SearchBackend for InvertedIndex {
                                 raw_ranges: occurrence.raw_ranges.clone(),
                                 fidelity: occurrence.fidelity,
                                 in_heading: occurrence.in_heading,
+                                in_member_block: false,
                             });
                         }
                     }
@@ -611,6 +674,7 @@ impl SearchBackend for InvertedIndex {
                     heading_boost: boost,
                     matches: selected,
                     match_count,
+                    stories: Vec::new(),
                 }
             })
             .collect();

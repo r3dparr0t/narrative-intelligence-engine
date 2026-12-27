@@ -1,16 +1,22 @@
 //! Wiring search to the store (DEC-017): the index is derived from the active vault's
 //! live documents and their active revisions, read back from SQLite and the blob store.
 //! It is rebuildable at any time; the store stays authoritative.
+//!
+//! Story filtering (DEC-021) reads current memberships fresh from the store on
+//! every search and hands the backend an eligible-document set, so the cached
+//! index never carries membership state and a membership change is visible in
+//! the very next search without a restart or re-ingest.
 
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
 use nie_domain::{
-    BlockKind, DecodedSource, DocumentId, DocumentLifecycle, RevisionId, RevisionStatus,
-    SourceRootId,
+    BlockKind, DecodedSource, DocumentId, DocumentLifecycle, MembershipRole, MembershipTarget,
+    RevisionId, RevisionStatus, SourceRootId, StoryId, StoryLinkKind,
 };
-use nie_search::{InvertedIndex, SearchBackend, SearchDocument, SearchResults};
-use nie_storage::StoredDocument;
+use nie_search::{HitStory, InvertedIndex, SearchBackend, SearchDocument, SearchResults};
+use nie_storage::{StoreError, StoredDocument};
 
 use crate::app::{App, AppError};
 
@@ -123,7 +129,162 @@ pub(crate) fn current_key(app: &App, vault: SourceRootId) -> Result<IndexKey, Ap
     Ok(key_of(vault, &live_documents(app, vault)?))
 }
 
-/// Search an index (the backend seam lives in `nie-search`).
-pub(crate) fn run(index: &InvertedIndex, query: &str) -> SearchResults {
-    index.search(query)
+/// One current membership resolved to the document it makes a member.
+/// Block memberships also carry the block's revision and raw range, so a
+/// match can be marked as lying inside the member block (DEC-021).
+struct ResolvedMembership {
+    story_id: StoryId,
+    label: String,
+    role: MembershipRole,
+    document_id: DocumentId,
+    block: Option<(RevisionId, Range<u64>)>,
+}
+
+/// Every current (non-superseded) membership, resolved to its document.
+/// Superseded memberships never include a document and never annotate.
+fn current_memberships(app: &App) -> Result<Vec<ResolvedMembership>, AppError> {
+    let mut resolved = Vec::new();
+    for view in app.stories()? {
+        for membership in &view.memberships {
+            let (document_id, block) = match membership.target() {
+                MembershipTarget::Document(document) => (document, None),
+                MembershipTarget::Block(block) => {
+                    let Some(found) = app.store().block_document(block)? else {
+                        continue; // a block the store no longer knows names nothing
+                    };
+                    (
+                        found.document_id,
+                        Some((
+                            found.revision_id,
+                            found.raw_start.max(0) as u64..found.raw_end.max(0) as u64,
+                        )),
+                    )
+                }
+            };
+            resolved.push(ResolvedMembership {
+                story_id: view.story.id(),
+                label: view.story.label().to_string(),
+                role: membership.role(),
+                document_id,
+                block,
+            });
+        }
+    }
+    Ok(resolved)
+}
+
+/// The stories a filter on `story` covers: itself plus everything joined to
+/// it by current merge links, transitively. Merged stories are one story
+/// for reading (DEC-018 keeps both ids; DEC-021 reads through the link);
+/// unmerging supersedes the link and the filter narrows again.
+fn merge_closure(app: &App, story: StoryId) -> Result<BTreeSet<StoryId>, AppError> {
+    if app.store().story(story)?.is_none() {
+        return Err(StoreError::UnknownStory(story).into());
+    }
+    let links = app.store().story_links(false)?;
+    let mut closure: BTreeSet<StoryId> = [story].into_iter().collect();
+    loop {
+        let before = closure.len();
+        for link in links.iter().filter(|link| link.kind() == StoryLinkKind::Merge) {
+            if closure.contains(&link.story_a()) {
+                closure.insert(link.story_b());
+            }
+            if closure.contains(&link.story_b()) {
+                closure.insert(link.story_a());
+            }
+        }
+        if closure.len() == before {
+            return Ok(closure);
+        }
+    }
+}
+
+/// What one search needs from the store besides the index: the eligible
+/// documents when filtering, and the memberships that annotate hits.
+pub(crate) struct StoryScope {
+    eligible: Option<BTreeSet<DocumentId>>,
+    by_document: HashMap<DocumentId, Vec<ResolvedMembership>>,
+}
+
+/// Resolve a story/role filter against current memberships (DEC-021).
+/// A document is eligible when a current membership names it directly or
+/// names one of its blocks; block membership includes the whole document
+/// (matches inside the block are marked, not required). An unknown story
+/// is refused, never silently an empty answer.
+pub(crate) fn story_scope(
+    app: &App,
+    story: Option<StoryId>,
+    role: Option<MembershipRole>,
+) -> Result<StoryScope, AppError> {
+    let closure = story.map(|id| merge_closure(app, id)).transpose()?;
+    let memberships = current_memberships(app)?;
+    let eligible = if closure.is_none() && role.is_none() {
+        None
+    } else {
+        Some(
+            memberships
+                .iter()
+                .filter(|membership| {
+                    closure
+                        .as_ref()
+                        .is_none_or(|set| set.contains(&membership.story_id))
+                        && role.is_none_or(|wanted| membership.role == wanted)
+                })
+                .map(|membership| membership.document_id)
+                .collect(),
+        )
+    };
+    let mut by_document: HashMap<DocumentId, Vec<ResolvedMembership>> = HashMap::new();
+    for membership in memberships {
+        by_document
+            .entry(membership.document_id)
+            .or_default()
+            .push(membership);
+    }
+    Ok(StoryScope {
+        eligible,
+        by_document,
+    })
+}
+
+/// Search an index within a story scope, then annotate each hit with the
+/// document's current memberships (all of them, filtered or not) and mark
+/// matches lying inside a member block of the indexed revision.
+pub(crate) fn run(index: &InvertedIndex, query: &str, scope: &StoryScope) -> SearchResults {
+    let mut results = index.search_filtered(query, scope.eligible.as_ref());
+    for hit in &mut results.hits {
+        let Some(memberships) = scope.by_document.get(&hit.document_id) else {
+            continue;
+        };
+        let mut stories: Vec<HitStory> = memberships
+            .iter()
+            .map(|membership| HitStory {
+                story_id: membership.story_id,
+                label: membership.label.clone(),
+                role: membership.role,
+                via_block: membership.block.is_some(),
+            })
+            .collect();
+        stories.sort_by(|a, b| {
+            a.label
+                .cmp(&b.label)
+                .then_with(|| a.role.as_str().cmp(b.role.as_str()))
+                .then_with(|| a.via_block.cmp(&b.via_block))
+        });
+        stories.dedup();
+        hit.stories = stories;
+        for found in &mut hit.matches {
+            found.in_member_block = memberships.iter().any(|membership| {
+                membership.block.as_ref().is_some_and(|(revision, range)| {
+                    *revision == hit.revision_id
+                        && !found.raw_ranges.is_empty()
+                        && found
+                            .raw_ranges
+                            .iter()
+                            .all(|raw| range.start <= raw.start && raw.end <= range.end)
+                })
+            });
+        }
+    }
+    results
 }

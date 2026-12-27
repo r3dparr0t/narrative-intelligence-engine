@@ -7,7 +7,7 @@ use nie_storage::StoredRoot;
 
 use crate::app::{App, AppConfig, AppError};
 use crate::jobs::{JobController, JobError, JobStatus};
-use crate::search::{build_index, current_key, run, IndexKey};
+use crate::search::{build_index, current_key, run, story_scope, IndexKey};
 use crate::story::{HumanJudgement, StoryView};
 use nie_domain::{
     ContinuityJudgement, HypothesisId, MembershipRole, MembershipTarget, ReviewState, Story,
@@ -253,12 +253,29 @@ impl Workspace {
     /// covers every live document's identity, active revision and path, so the first
     /// search after an ingest rebuilds it.
     pub fn search(&self, query: &str) -> Result<SearchResults, WorkspaceError> {
+        self.search_filtered(query, None, None)
+    }
+
+    /// Search, optionally restricted to one story and/or one registered
+    /// membership role (DEC-021). Only current members are eligible — via a
+    /// document membership or a block membership of that document — and a
+    /// merged story's filter covers its merge partners. Memberships are
+    /// read fresh on every search, so the cached index never serves stale
+    /// membership; hits are annotated with their current memberships
+    /// whether or not a filter was given. An unknown story is refused.
+    pub fn search_filtered(
+        &self,
+        query: &str,
+        story: Option<StoryId>,
+        role: Option<MembershipRole>,
+    ) -> Result<SearchResults, WorkspaceError> {
         let vault = self
             .lock()
             .settings
             .active_vault
             .ok_or(WorkspaceError::NoActiveVault)?;
         let app = App::open(self.config.clone())?;
+        let scope = story_scope(&app, story, role)?;
         let key = current_key(&app, vault)?;
         let index = {
             let mut cache = self
@@ -274,7 +291,7 @@ impl Workspace {
                 }
             }
         };
-        Ok(run(&index, query))
+        Ok(run(&index, query, &scope))
     }
 
     /// Every story with its current memberships (DEC-018). Read-only, so it
@@ -364,6 +381,36 @@ impl Workspace {
         judgement: &HumanJudgement,
     ) -> Result<ContinuityJudgement, WorkspaceError> {
         self.judgement_write(|app| app.reject_hypothesis(hypothesis, judgement))
+    }
+
+    /// Merge two stories by a recorded judgement (ST6).
+    pub fn merge_stories(
+        &self,
+        a: StoryId,
+        b: StoryId,
+        judgement: &HumanJudgement,
+    ) -> Result<nie_domain::StoryLink, WorkspaceError> {
+        self.judgement_write(|app| app.merge_stories(a, b, judgement))
+    }
+
+    /// Split a story by a recorded judgement (ST8, ST9).
+    pub fn split_story(
+        &self,
+        story: StoryId,
+        new_label: &str,
+        moved: &[nie_domain::MembershipId],
+        judgement: &HumanJudgement,
+    ) -> Result<(Story, nie_domain::StoryLink), WorkspaceError> {
+        self.judgement_write(|app| app.split_story(story, new_label, moved, judgement))
+    }
+
+    /// The parsed blocks of a document's active revision, for block-level
+    /// membership targets. Read-only, like listing stories.
+    pub fn document_blocks(
+        &self,
+        document: nie_domain::DocumentId,
+    ) -> Result<Vec<nie_storage::StoredBlock>, WorkspaceError> {
+        Ok(self.lock().app.document_blocks(document)?)
     }
 
     /// A story's memberships; superseded ones only when asked.

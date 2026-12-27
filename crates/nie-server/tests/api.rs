@@ -891,3 +891,125 @@ async fn hypotheses_can_be_listed_accepted_and_rejected() {
         (StatusCode::BAD_REQUEST, "invalid")
     );
 }
+
+#[tokio::test]
+async fn search_can_be_filtered_to_a_story_and_annotates_memberships() {
+    let fx = Fx::new();
+    let vault = fx.base.join("vault-story-search");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(vault.join("کاتب.md"), "# کاتب\nکتاب روی میز بود.\n").unwrap();
+    fs::write(vault.join("دیگر.md"), "کتاب دیگری هم هست.\n").unwrap();
+    fx.call(
+        "PUT",
+        "/api/vault",
+        Some(json!({"path": vault.to_str().unwrap()})),
+    )
+    .await;
+    fx.call("POST", "/api/job/start", None).await;
+    assert!(fx.ws.jobs().wait_idle(Duration::from_secs(30)));
+
+    let (_, body) = fx
+        .call(
+            "POST",
+            "/api/stories",
+            Some(json!({"label": "کاتب", "decided_by": "منوچهر"})),
+        )
+        .await;
+    let story_id = body["story"]["id"].as_str().unwrap().to_string();
+    let (_, search) = fx
+        .call(
+            "GET",
+            &format!("/api/search?q={}", percent_encode("کتاب")),
+            None,
+        )
+        .await;
+    assert_eq!(search["hits"].as_array().unwrap().len(), 2);
+    let document_id = search["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hit| hit["path"] == "کاتب.md")
+        .unwrap()["document_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, _) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{story_id}/memberships"),
+            Some(json!({"document_id": document_id, "role": "primary", "decided_by": "منوچهر"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Filtered: only the member, and documents_searched counts the scope.
+    let (status, body) = fx
+        .call(
+            "GET",
+            &format!("/api/search?q={}&story={story_id}", percent_encode("کتاب")),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["documents_searched"], 1);
+    let hits = body["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["path"], "کاتب.md");
+    assert_eq!(hits[0]["stories"][0]["label"], "کاتب");
+    assert_eq!(hits[0]["stories"][0]["role"], "primary");
+    assert_eq!(hits[0]["stories"][0]["via_block"], false);
+
+    // Role filter and annotation in unfiltered search.
+    let (_, body) = fx
+        .call(
+            "GET",
+            &format!("/api/search?q={}&role=frame", percent_encode("کتاب")),
+            None,
+        )
+        .await;
+    assert_eq!(body["hits"].as_array().unwrap().len(), 0);
+    let (_, body) = fx
+        .call(
+            "GET",
+            &format!("/api/search?q={}", percent_encode("کتاب")),
+            None,
+        )
+        .await;
+    let annotated = body["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hit| hit["path"] == "کاتب.md")
+        .unwrap();
+    assert_eq!(annotated["stories"][0]["label"], "کاتب");
+
+    // Unknown story is named; malformed id and unregistered role are invalid.
+    let (status, body) = fx
+        .call(
+            "GET",
+            &format!(
+                "/api/search?q={}&story=00000000-0000-0000-0000-000000000099",
+                percent_encode("کتاب")
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_story")
+    );
+    for suffix in ["&story=not-an-id", "&role=hero"] {
+        let (status, body) = fx
+            .call(
+                "GET",
+                &format!("/api/search?q={}{suffix}", percent_encode("کتاب")),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (StatusCode::BAD_REQUEST, "invalid"),
+            "{suffix}"
+        );
+    }
+}

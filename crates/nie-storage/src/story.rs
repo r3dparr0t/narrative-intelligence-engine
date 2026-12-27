@@ -7,14 +7,29 @@
 
 use nie_domain::{
     BlockId, DocumentId, JudgementId, JudgementKind, MembershipId, MembershipRole,
-    MembershipTarget, ReviewState, Story, StoryId, StoryJudgement, StoryLink, StoryLinkId,
-    StoryLinkKind, StoryMembership,
+    MembershipTarget, ReviewState, RevisionId, Story, StoryId, StoryJudgement, StoryLink,
+    StoryLinkId, StoryLinkKind, StoryMembership,
 };
 use rusqlite::{params, OptionalExtension, Transaction};
 use uuid::Uuid;
 
 use crate::error::StoreError;
 use crate::store::Store;
+
+/// Where a stored block lives: its document, the revision its parse belongs
+/// to, and its raw byte range in that revision (DEC-021, story-filtered
+/// search resolves block memberships through this).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockDocument {
+    /// The document the block's revision belongs to.
+    pub document_id: DocumentId,
+    /// The revision the block was parsed from (may no longer be active).
+    pub revision_id: RevisionId,
+    /// Raw byte range in that revision.
+    pub raw_start: i64,
+    /// Raw byte range end.
+    pub raw_end: i64,
+}
 
 /// One parsed block of a document's active revision, as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -731,5 +746,42 @@ impl Store {
             });
         }
         Ok(blocks)
+    }
+
+    /// The document, revision and raw range a stored block belongs to, for
+    /// resolving block memberships (DEC-021). `None` when the block is unknown.
+    pub fn block_document(&self, block: BlockId) -> Result<Option<BlockDocument>, StoreError> {
+        let row = self
+            .connection
+            .query_row(
+                "SELECT r.document_id, p.revision_id, b.raw_start, b.raw_end
+                 FROM parsed_block b
+                 JOIN revision_parse p ON p.parse_id = b.parse_id
+                 JOIN revision r ON r.revision_id = p.revision_id
+                 WHERE b.block_id = ?1",
+                [block.as_stored()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((document, revision, raw_start, raw_end)) = row else {
+            return Ok(None);
+        };
+        let parse_uuid = |text: &str| {
+            Uuid::parse_str(text)
+                .map_err(|_| corrupt(format!("stored id `{text}` is not a uuid")))
+        };
+        Ok(Some(BlockDocument {
+            document_id: DocumentId::from_uuid(parse_uuid(&document)?),
+            revision_id: RevisionId::from_uuid(parse_uuid(&revision)?),
+            raw_start,
+            raw_end,
+        }))
     }
 }
