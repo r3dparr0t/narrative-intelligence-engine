@@ -1013,3 +1013,148 @@ async fn search_can_be_filtered_to_a_story_and_annotates_memberships() {
         );
     }
 }
+
+// ---- story-membership candidates (DEC-022) ---------------------------------------------
+
+#[tokio::test]
+async fn membership_candidates_can_be_listed_accepted_and_rejected() {
+    let fx = Fx::new();
+    let vault = fx.base.join("vault-candidates");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(vault.join("کاتب.md"), "# کاتب\nمتن داستان کاتب\n").unwrap();
+    fs::write(
+        vault.join("یادداشت.md"),
+        "# یادداشت\nبه [[کاتب]] ارجاع می‌دهد\n",
+    )
+    .unwrap();
+    fx.call(
+        "PUT",
+        "/api/vault",
+        Some(json!({ "path": vault.to_str().unwrap() })),
+    )
+    .await;
+    fx.call("POST", "/api/job/start", None).await;
+    assert!(fx.ws.jobs().wait_idle(Duration::from_secs(30)));
+
+    // Creating the story proposes both notes: the heading/file name match
+    // and the wikilink reference. Nothing is a member yet.
+    let (status, body) = fx
+        .call(
+            "POST",
+            "/api/stories",
+            Some(json!({ "label": "کاتب", "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = fx.call("GET", "/api/membership-candidates", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let candidates = body["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2, "{body}");
+    let by_path = |path: &str| {
+        candidates
+            .iter()
+            .find(|candidate| candidate["document_path"] == path)
+            .unwrap_or_else(|| panic!("no candidate for {path}: {body}"))
+    };
+    let heading = by_path("کاتب.md");
+    assert_eq!(heading["story_label"], "کاتب");
+    assert_eq!(heading["review_state"], "unreviewed");
+    let kinds: Vec<&str> = heading["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|signal| signal["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"heading_title"), "{kinds:?}");
+    assert!(kinds.contains(&"file_name"), "{kinds:?}");
+    let linked = by_path("یادداشت.md");
+    assert_eq!(linked["signals"][0]["kind"], "wikilink");
+
+    // Unregistered roles and anonymous judgements are refused; unknown
+    // candidates are named.
+    let heading_id = heading["id"].as_i64().unwrap();
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/membership-candidates/{heading_id}/accept"),
+            Some(json!({ "role": "hero" })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/membership-candidates/{heading_id}/accept"),
+            Some(json!({ "role": "primary", "decided_by": "  " })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+    let (status, body) = fx
+        .call(
+            "POST",
+            "/api/membership-candidates/999/accept",
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_candidate")
+    );
+
+    // Accept with a chosen role: the membership exists, the candidate
+    // leaves the pending queue, and judging it again conflicts.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/membership-candidates/{heading_id}/accept"),
+            Some(json!({ "role": "frame", "decided_by": "منوچهر", "reason": "خودش است" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["membership"]["role"], "frame");
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/membership-candidates/{heading_id}/reject"),
+            Some(json!({ "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::CONFLICT, "story_conflict")
+    );
+
+    // Reject the other; the pending queue empties and the decided list
+    // keeps both judgements.
+    let linked_id = linked["id"].as_i64().unwrap();
+    let (status, _) = fx
+        .call(
+            "POST",
+            &format!("/api/membership-candidates/{linked_id}/reject"),
+            Some(json!({ "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = fx.call("GET", "/api/membership-candidates", None).await;
+    assert_eq!(body["candidates"], json!([]));
+    let (_, body) = fx
+        .call("GET", "/api/membership-candidates?state=all", None)
+        .await;
+    let all = body["candidates"].as_array().unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all
+        .iter()
+        .all(|candidate| candidate["judgements"].as_array().unwrap().len() == 1));
+
+    // The story now has exactly the accepted member.
+    let (_, body) = fx.call("GET", "/api/stories", None).await;
+    let memberships = body["stories"][0]["memberships"].as_array().unwrap();
+    assert_eq!(memberships.len(), 1);
+    assert_eq!(memberships[0]["role"], "frame");
+}

@@ -43,6 +43,9 @@
   #hypotheses-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .8rem; }
   #hypotheses-list .hypothesis-kind { font-weight: 600; }
   #hypotheses-list .hypothesis-meta { font-size: .88em; opacity: .75; }
+  #candidates-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .8rem; }
+  #candidates-list .candidate-title { font-weight: 600; }
+  #candidates-list .candidate-meta { font-size: .88em; opacity: .75; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -106,6 +109,10 @@
     </div>
     <p id="stories-status" class="muted" aria-live="polite"></p>
     <ul id="stories-list"></ul>
+    <h3 data-i18n="candidates">Membership candidates</h3>
+    <p class="muted" data-i18n="candidates_hint"></p>
+    <p id="candidates-status" class="muted" aria-live="polite"></p>
+    <ul id="candidates-list"></ul>
   </section>
 
   <section id="review-card">
@@ -320,7 +327,19 @@ const CATALOGS = {
     "rank_low": "weak",
     "hypothesis_accept": "Accept: same note",
     "hypothesis_reject": "Reject: different note",
-    "hypothesis_reason_placeholder": "Why? (optional)"
+    "hypothesis_reason_placeholder": "Why? (optional)",
+    "candidates": "Membership candidates",
+    "candidates_hint": "Notes that may belong to a story, from their heading, name, references or likeness to a member. Nothing joins a story without your decision; rejecting is remembered.",
+    "candidates_empty": "No membership candidates waiting.",
+    "candidate_may_belong": "May belong to the story {label}",
+    "candidate_signal_heading_title": "its heading names the story",
+    "candidate_signal_file_name": "its file name is the story name",
+    "candidate_signal_frontmatter": "its frontmatter names the story or a member",
+    "candidate_signal_wikilink": "it links to the story or a member",
+    "candidate_signal_member_similarity": "alike to a member ({percent}% alike)",
+    "candidate_accept": "Accept as member",
+    "candidate_reject": "Reject: not a member",
+    "error_unknown_candidate": "That membership candidate does not exist."
   },
   fa: {
     "title": "NIE — موتور هوش روایی",
@@ -452,7 +471,19 @@ const CATALOGS = {
     "rank_low": "ضعیف",
     "hypothesis_accept": "بپذیر: همان یادداشت است",
     "hypothesis_reject": "رد کن: یادداشت دیگری است",
-    "hypothesis_reason_placeholder": "چرا؟ (اختیاری)"
+    "hypothesis_reason_placeholder": "چرا؟ (اختیاری)",
+    "candidates": "کاندیدهای عضویت",
+    "candidates_hint": "یادداشت‌هایی که شاید عضو داستانی باشند، از روی عنوان، نام، ارجاع یا همانندی با عضوی از داستان. هیچ‌چیز بدون تصمیم شما عضو داستان نمی‌شود؛ رد کردن هم به یاد می‌ماند.",
+    "candidates_empty": "کاندید عضویتی منتظر تصمیم نیست.",
+    "candidate_may_belong": "شاید عضو داستان {label} باشد",
+    "candidate_signal_heading_title": "عنوانش نام داستان است",
+    "candidate_signal_file_name": "نام فایلش نام داستان است",
+    "candidate_signal_frontmatter": "در فراداده‌اش نام داستان یا عضوی از آن آمده است",
+    "candidate_signal_wikilink": "به داستان یا عضوی از آن پیوند داده است",
+    "candidate_signal_member_similarity": "همانند عضوی از داستان است ({percent}٪ همانندی)",
+    "candidate_accept": "بپذیر: عضو است",
+    "candidate_reject": "رد کن: عضو نیست",
+    "error_unknown_candidate": "چنین کاندید عضویتی وجود ندارد."
   }
 };
 let lang = "en";
@@ -465,6 +496,7 @@ let searchStoryId = "";    // story filter selection ("" = all stories), survive
 let searchRole = "";       // role filter selection ("" = all roles)
 let storiesAnswer = null;  // last /api/stories answer, kept across language switches
 let hypothesesAnswer = null;  // last /api/hypotheses answer (the pending queue)
+let candidatesAnswer = null;  // last /api/membership-candidates answer (the pending queue)
 
 const $ = (id) => document.getElementById(id);
 const t = (key, vars) => {
@@ -529,6 +561,7 @@ function applyLanguage(next) {
   renderSearch();
   renderStories();
   renderHypotheses();
+  renderCandidates();
 }
 
 // ---- rendering ---------------------------------------------------------------
@@ -571,7 +604,7 @@ function render() {
       : t("outcome_failed", { message: outcome.message });
   $("search-button").disabled = !state.vault;
   $("story-create-button").disabled = locked;
-  document.querySelectorAll(".hypothesis-decide").forEach((el) => { el.disabled = locked; });
+  document.querySelectorAll(".hypothesis-decide, .candidate-decide").forEach((el) => { el.disabled = locked; });
   $("start-button").disabled = jobActive() || !state.vault;
   $("pause-button").disabled = job.state !== "running";
   $("resume-button").disabled = job.state !== "paused";
@@ -644,7 +677,7 @@ function renderOllama() {
 async function loadState() {
   const wasActive = jobActive();
   state = await api("GET", "/api/state");
-  if (wasActive && !jobActive()) loadHypotheses().catch(showError);
+  if (wasActive && !jobActive()) { loadHypotheses().catch(showError); loadCandidates().catch(showError); }
   const wanted = state.settings.language || browserLanguage();
   if (wanted !== lang) applyLanguage(wanted); else render();
 }
@@ -934,11 +967,92 @@ async function createStory() {
   await api("POST", "/api/stories", { label });
   $("story-label-input").value = "";
   await loadStories();
+  await loadCandidates();
 }
 $("story-create-button").addEventListener("click", () => act(createStory));
 $("story-label-input").addEventListener("keydown", (event) => {
   if (event.key === "Enter") act(createStory);
 });
+
+// ---- membership candidates (DEC-022) -------------------------------------------------
+// Deterministic signals propose that a note belongs to a story; the author
+// accepts with a chosen role or rejects, and rejection is remembered.
+// Buttons are disabled while a job runs (the server refuses too).
+const CANDIDATE_ROLES = ["primary", "frame", "embedded", "parallel", "excerpt"];
+function renderCandidates() {
+  const list = $("candidates-list");
+  list.innerHTML = "";
+  if (!candidatesAnswer) return;
+  const candidates = candidatesAnswer.candidates;
+  $("candidates-status").textContent = candidates.length === 0 ? t("candidates_empty") : "";
+  for (const candidate of candidates) {
+    const li = document.createElement("li");
+    const title = document.createElement("div");
+    title.className = "candidate-title";
+    title.textContent = t("candidate_may_belong", { label: candidate.story_label });
+    li.appendChild(title);
+    const pathLine = document.createElement("div");
+    const path = document.createElement("span");
+    path.className = "ltr";
+    path.dir = "ltr";
+    path.textContent = candidate.document_path;
+    pathLine.appendChild(path);
+    const stateMeta = document.createElement("span");
+    stateMeta.className = "candidate-meta";
+    stateMeta.textContent = " · " + t("document_" + candidate.document_state);
+    pathLine.appendChild(stateMeta);
+    li.appendChild(pathLine);
+    const meta = document.createElement("div");
+    meta.className = "candidate-meta";
+    const signals = candidate.signals.map((signal) => signal.kind === "member_similarity"
+      ? t("candidate_signal_member_similarity",
+          { percent: num(Math.round((signal.score_permille || 0) / 10)) })
+      : t("candidate_signal_" + signal.kind)).join(lang === "fa" ? "، " : ", ");
+    meta.textContent = t("hypothesis_basis", { basis: signals });
+    li.appendChild(meta);
+    const row = document.createElement("div");
+    row.className = "row";
+    const role = document.createElement("select");
+    role.className = "candidate-decide";
+    for (const name of CANDIDATE_ROLES) {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = t("role_" + name);
+      role.appendChild(option);
+    }
+    row.appendChild(role);
+    const reason = document.createElement("input");
+    reason.type = "text";
+    reason.className = "grow candidate-decide";
+    reason.placeholder = t("hypothesis_reason_placeholder");
+    row.appendChild(reason);
+    for (const decision of ["accept", "reject"]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "candidate-decide" + (decision === "accept" ? " primary" : "");
+      button.textContent = t("candidate_" + decision);
+      button.addEventListener("click", () => act(async () => {
+        const body = {};
+        if (reason.value.trim()) body.reason = reason.value.trim();
+        if (decision === "accept") body.role = role.value;
+        await api("POST", "/api/membership-candidates/" + candidate.id + "/" + decision, body);
+        await loadCandidates();
+        await loadStories();
+      }));
+      row.appendChild(button);
+    }
+    li.appendChild(row);
+    list.appendChild(li);
+  }
+  if (state) {
+    document.querySelectorAll(".candidate-decide")
+      .forEach((el) => { el.disabled = state.locked; });
+  }
+}
+async function loadCandidates() {
+  candidatesAnswer = await api("GET", "/api/membership-candidates");
+  renderCandidates();
+}
 
 // ---- continuity review (DEC-019) ---------------------------------------------------
 // The pending queue: hypotheses identity matching proposed and no human has
@@ -1032,6 +1146,7 @@ async function loadHypotheses() {
     loadOllama();
     loadStories().catch(showError);
     loadHypotheses().catch(showError);
+    loadCandidates().catch(showError);
   } catch (error) {
     showError(error);
   }

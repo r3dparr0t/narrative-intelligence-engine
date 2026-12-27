@@ -501,3 +501,164 @@ impl StoryLink {
         self.created_at_ms
     }
 }
+
+/// One deterministic signal that a document may belong to a story
+/// (DEC-022). A signal is evidence for a candidate, never a membership:
+/// co-occurrence below every threshold proposes nothing (ST4), and only a
+/// recorded human judgement accepts a candidate (ST5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MembershipCandidateSignal {
+    /// The document's first heading title matches the story label
+    /// (normalized, DEC-016).
+    HeadingTitle,
+    /// The document's file name (stem) matches the story label.
+    FileName,
+    /// A frontmatter value names the story label or a member document.
+    Frontmatter,
+    /// A wikilink or embed targets the story label or a member document.
+    Wikilink,
+    /// The document's normalized token set is alike to a current member's
+    /// above the membership threshold; the best member and the Dice score
+    /// in permille are recorded so the human judges with the signal visible.
+    MemberSimilarity {
+        /// Dice similarity to `member`, in permille.
+        score_permille: u16,
+        /// The current member document it most resembles.
+        member: DocumentId,
+    },
+}
+
+impl MembershipCandidateSignal {
+    /// Stable text for persistence and the API.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MembershipCandidateSignal::HeadingTitle => "heading_title",
+            MembershipCandidateSignal::FileName => "file_name",
+            MembershipCandidateSignal::Frontmatter => "frontmatter",
+            MembershipCandidateSignal::Wikilink => "wikilink",
+            MembershipCandidateSignal::MemberSimilarity { .. } => "member_similarity",
+        }
+    }
+}
+
+/// What a human decided about a membership candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MembershipCandidateDecision {
+    /// The document becomes a member, through the judgement gate.
+    Accept,
+    /// The document is not a member; the pair does not resurface.
+    Reject,
+}
+
+impl MembershipCandidateDecision {
+    /// Stable text for persistence and the API.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MembershipCandidateDecision::Accept => "accept",
+            MembershipCandidateDecision::Reject => "reject",
+        }
+    }
+
+    /// Inverse of [`MembershipCandidateDecision::as_str`].
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "accept" => Some(MembershipCandidateDecision::Accept),
+            "reject" => Some(MembershipCandidateDecision::Reject),
+            _ => None,
+        }
+    }
+
+    /// The candidate's review state once this decision is current.
+    pub fn review_state(self) -> ReviewState {
+        match self {
+            MembershipCandidateDecision::Accept => ReviewState::Accepted,
+            MembershipCandidateDecision::Reject => ReviewState::Rejected,
+        }
+    }
+}
+
+/// One recorded human decision about a membership candidate: who, when,
+/// why, the role chosen on acceptance, the membership it created, and the
+/// judgement it superseded when the decision changed (DEC-019 pattern).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MembershipCandidateJudgement {
+    id: JudgementId,
+    candidate_id: crate::MembershipCandidateId,
+    decision: MembershipCandidateDecision,
+    role: Option<MembershipRole>,
+    membership_id: Option<MembershipId>,
+    decided_by: String,
+    reason: Option<String>,
+    supersedes: Option<JudgementId>,
+    created_at_ms: i64,
+}
+
+impl MembershipCandidateJudgement {
+    /// Record a decision. The human must be named; acceptance must name the
+    /// role and the membership it created, rejection neither.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        id: JudgementId,
+        candidate_id: crate::MembershipCandidateId,
+        decision: MembershipCandidateDecision,
+        role: Option<MembershipRole>,
+        membership_id: Option<MembershipId>,
+        decided_by: impl Into<String>,
+        reason: Option<String>,
+        supersedes: Option<JudgementId>,
+        now_ms: i64,
+    ) -> Result<Self, StoryError> {
+        let decided_by = decided_by.into();
+        if decided_by.trim().is_empty() {
+            return Err(StoryError::AnonymousJudgement);
+        }
+        Ok(Self {
+            id,
+            candidate_id,
+            decision,
+            role,
+            membership_id,
+            decided_by,
+            reason,
+            supersedes,
+            created_at_ms: now_ms,
+        })
+    }
+
+    /// The judgement's identity.
+    pub fn id(&self) -> JudgementId {
+        self.id
+    }
+    /// The candidate it decided.
+    pub fn candidate_id(&self) -> crate::MembershipCandidateId {
+        self.candidate_id
+    }
+    /// Accept or reject.
+    pub fn decision(&self) -> MembershipCandidateDecision {
+        self.decision
+    }
+    /// The role chosen on acceptance.
+    pub fn role(&self) -> Option<MembershipRole> {
+        self.role
+    }
+    /// The membership acceptance created.
+    pub fn membership_id(&self) -> Option<MembershipId> {
+        self.membership_id
+    }
+    /// Who decided.
+    pub fn decided_by(&self) -> &str {
+        &self.decided_by
+    }
+    /// Why, when the human said.
+    pub fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
+    /// The judgement this one superseded, when the decision changed.
+    pub fn supersedes(&self) -> Option<JudgementId> {
+        self.supersedes
+    }
+    /// When it was decided (Unix ms).
+    pub fn created_at_ms(&self) -> i64 {
+        self.created_at_ms
+    }
+}

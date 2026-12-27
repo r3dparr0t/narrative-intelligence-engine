@@ -55,6 +55,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/hypotheses", get(get_hypotheses))
         .route("/api/hypotheses/:id/accept", post(post_hypothesis_accept))
         .route("/api/hypotheses/:id/reject", post(post_hypothesis_reject))
+        .route("/api/membership-candidates", get(get_membership_candidates))
+        .route(
+            "/api/membership-candidates/:id/accept",
+            post(post_membership_candidate_accept),
+        )
+        .route(
+            "/api/membership-candidates/:id/reject",
+            post(post_membership_candidate_reject),
+        )
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -95,6 +104,7 @@ fn report_json(report: &IngestReport) -> Value {
         "renames": report.renames,
         "tombstones": report.tombstones,
         "hypotheses": report.hypotheses,
+        "membership_candidates": report.membership_candidates,
         "unparsed_revisions": report.unparsed_revisions,
         "oversized_revisions": report.oversized_revisions,
         "unobserved_scopes": report.unobserved_scopes,
@@ -768,4 +778,136 @@ async fn post_hypothesis_reject(
     body: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     judge_hypothesis(app, hypothesis_id, body, false).await
+}
+
+// ---- handlers: story-membership candidates (DEC-022) -----------------------------------
+//
+// Deterministic signals propose; only a recorded human judgement accepts,
+// with the role the author chooses, through the story judgement gate.
+// Rejecting is remembered: the (story, document) pair does not resurface.
+// Writes are locked while a job runs; listing answers any time.
+
+fn membership_candidate_json(record: &nie_app::MembershipCandidateRecord) -> Value {
+    let signals: Vec<Value> = record
+        .signals
+        .iter()
+        .map(|signal| match signal {
+            nie_app::MembershipCandidateSignal::MemberSimilarity {
+                score_permille,
+                member,
+            } => json!({
+                "kind": signal.as_str(),
+                "score_permille": score_permille,
+                "member_document_id": member.as_uuid().to_string(),
+            }),
+            other => json!({ "kind": other.as_str() }),
+        })
+        .collect();
+    json!({
+        "id": record.id.as_stored(),
+        "story_id": record.story_id.as_uuid().to_string(),
+        "story_label": record.story_label,
+        "document_id": record.document_id.as_uuid().to_string(),
+        "document_path": record.document_path.as_str(),
+        "document_state": match record.document_lifecycle {
+            nie_app::DocumentLifecycle::Live => "live",
+            nie_app::DocumentLifecycle::Tombstoned => "tombstoned",
+        },
+        "signals": signals,
+        "rule": record.rule,
+        "review_state": record.review_state.as_str(),
+        "created_at_ms": record.created_at_ms,
+        "judgements": record.judgements.iter().map(|judgement| json!({
+            "id": judgement.id().as_uuid().to_string(),
+            "decision": judgement.decision().as_str(),
+            "role": judgement.role().map(|role| role.as_str()),
+            "membership_id": judgement.membership_id().map(|id| id.as_uuid().to_string()),
+            "decided_by": judgement.decided_by(),
+            "reason": judgement.reason(),
+            "supersedes": judgement.supersedes().map(|id| id.as_uuid().to_string()),
+            "created_at_ms": judgement.created_at_ms(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+async fn get_membership_candidates(
+    State(app): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    // Pending by default: the review queue. `state=all` lists every state.
+    let state = match query.get("state").map(String::as_str) {
+        None | Some("unreviewed") => Some(nie_app::ReviewState::Unreviewed),
+        Some("all") => None,
+        Some(text) => Some(nie_app::ReviewState::parse(text).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{text}` is not a review state"),
+            field: Some("state"),
+        })?),
+    };
+    let candidates = app.workspace().membership_candidates(state)?;
+    Ok(Json(json!({
+        "candidates": candidates.iter().map(membership_candidate_json).collect::<Vec<_>>(),
+    })))
+}
+
+fn membership_candidate_id_from(text: &str) -> Result<nie_app::MembershipCandidateId, ApiError> {
+    text.parse::<i64>()
+        .ok()
+        .and_then(nie_app::MembershipCandidateId::from_stored)
+        .ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{text}` is not a membership candidate id"),
+            field: Some("candidate_id"),
+        })
+}
+
+async fn post_membership_candidate_accept(
+    State(app): State<AppState>,
+    axum::extract::Path(candidate_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let candidate = membership_candidate_id_from(&candidate_id)?;
+    let map = match body {
+        Ok(Json(Value::Object(map))) => map,
+        Ok(Json(Value::Null)) => Map::new(),
+        other => object(other)?,
+    };
+    // The role is the author's choice at accept time; primary when the
+    // caller does not choose, never an unregistered role.
+    let role = match map.get("role") {
+        None | Some(Value::Null) => nie_app::MembershipRole::Primary,
+        Some(Value::String(role)) => {
+            nie_app::MembershipRole::parse(role).ok_or_else(|| ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: format!("`{role}` is not a registered membership role"),
+                field: Some("role"),
+            })?
+        }
+        Some(_) => return Err(ApiError::bad_request("`role` must be text")),
+    };
+    let judgement = judgement_from(&map)?;
+    let membership = app
+        .workspace()
+        .accept_membership_candidate(candidate, role, &judgement)?;
+    Ok(Json(json!({ "membership": membership_json(&membership) })))
+}
+
+async fn post_membership_candidate_reject(
+    State(app): State<AppState>,
+    axum::extract::Path(candidate_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let candidate = membership_candidate_id_from(&candidate_id)?;
+    let map = match body {
+        Ok(Json(Value::Object(map))) => map,
+        Ok(Json(Value::Null)) => Map::new(),
+        other => object(other)?,
+    };
+    let judgement = judgement_from(&map)?;
+    app.workspace()
+        .reject_membership_candidate(candidate, &judgement)?;
+    Ok(Json(json!({ "rejected": candidate.as_stored() })))
 }

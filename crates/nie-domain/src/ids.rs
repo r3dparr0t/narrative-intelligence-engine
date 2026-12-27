@@ -119,3 +119,27 @@ impl fmt::Display for HypothesisId {
         write!(f, "{}", self.0)
     }
 }
+
+/// Identity of one stored story-membership candidate. Storage owns the
+/// numbering, like [`HypothesisId`]: a candidate is proposed by generation,
+/// not minted by the domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MembershipCandidateId(i64);
+
+impl MembershipCandidateId {
+    /// Wrap a stored candidate number; candidate numbers start at 1.
+    pub fn from_stored(number: i64) -> Option<Self> {
+        (number >= 1).then_some(Self(number))
+    }
+
+    /// The stored candidate number.
+    pub fn as_stored(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for MembershipCandidateId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}

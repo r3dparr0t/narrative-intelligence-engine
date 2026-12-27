@@ -229,3 +229,224 @@ pub fn propose_move_and_edit(
     });
     candidates
 }
+
+/// Rule name recorded on every membership candidate this generator
+/// proposes (provenance, DEC-022).
+pub const MEMBERSHIP_CANDIDATE_RULE: &str = "story-membership-signals";
+
+/// Minimum Dice similarity, in permille, to a current member for a
+/// membership proposal. Higher than continuity's 500‰ (DEC-020): the
+/// same story is not the same document, chapters share a vocabulary
+/// without being alike, and a false membership candidate costs the
+/// author a judgement. A starting policy, not measured truth.
+pub const MEMBERSHIP_SIMILARITY_THRESHOLD_PERMILLE: u16 = 700;
+
+/// One live document as membership candidate generation sees it: identity,
+/// file-name stem, first heading title, frontmatter values, wikilink
+/// targets and decoded text. The composition root extracts these from
+/// the stored parse; this crate only compares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MembershipDocument {
+    /// The document's identity.
+    pub document_id: DocumentId,
+    /// File name without extension.
+    pub file_stem: String,
+    /// First heading's title text, when the document has one.
+    pub heading_title: Option<String>,
+    /// Frontmatter values (unquoted), every field.
+    pub frontmatter_values: Vec<String>,
+    /// Wikilink and embed targets (note names, may be empty).
+    pub wikilink_targets: Vec<String>,
+    /// Decoded text of the active revision.
+    pub text: String,
+}
+
+/// One story as membership candidate generation sees it: identity, label,
+/// and its current member documents (already resolved to documents;
+/// block memberships count through their document).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MembershipStory {
+    /// The story's identity.
+    pub story_id: nie_domain::StoryId,
+    /// The story's current label.
+    pub label: String,
+    /// Current member documents, with their texts for similarity.
+    pub members: Vec<MembershipDocument>,
+}
+
+/// One proposed membership candidate: this document may belong to this
+/// story, on these signals. A candidate is not a membership; only a
+/// recorded human judgement accepts it (ST5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MembershipProposal {
+    /// The story it may belong to.
+    pub story_id: nie_domain::StoryId,
+    /// The document that may be a member.
+    pub document_id: DocumentId,
+    /// Every signal that fired, strongest first.
+    pub signals: Vec<nie_domain::MembershipCandidateSignal>,
+}
+
+/// A name reduced to its comparison key: normalized (DEC-016), trimmed,
+/// lowercased, ZWNJ and whitespace removed so «می‌رود», «می رود» and
+/// «میرود» name the same thing, as in search (DEC-017).
+fn name_key(text: &str) -> String {
+    normalize_text(text, &NormalizerPolicy::default())
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != ZWNJ)
+        .collect::<String>()
+        .to_lowercase()
+}
+
+/// A frontmatter or wikilink reference reduced to a name key: `[[کاتب]]`,
+/// `[[کاتب|نام]]` and `کاتب` all name the same note.
+fn reference_key(text: &str) -> String {
+    let text = text.trim();
+    let text = text
+        .strip_prefix("[[")
+        .and_then(|rest| rest.strip_suffix("]]"))
+        .unwrap_or(text);
+    let text = text.split('|').next().unwrap_or(text);
+    let text = text.split('#').next().unwrap_or(text);
+    // A path reference names its last component.
+    let text = text.rsplit('/').next().unwrap_or(text);
+    name_key(text.strip_suffix(".md").unwrap_or(text))
+}
+
+/// Propose membership candidates for live documents against existing
+/// stories, from deterministic signals only (DEC-022):
+///
+/// - the first heading title or the file name matches the story label;
+/// - a frontmatter value or wikilink target names the story label or a
+///   current member document;
+/// - Dice similarity to a current member at or above
+///   [`MEMBERSHIP_SIMILARITY_THRESHOLD_PERMILLE`].
+///
+/// Co-occurrence below every threshold proposes nothing (ST4). The
+/// caller excludes documents that are already members (or whose
+/// membership was superseded); a member is never proposed for its own
+/// story here either. Similarity work is bounded by an inverted index
+/// over member tokens, as in [`propose_move_and_edit`]: a pair is scored
+/// only when it shares a token form and the set sizes can reach the
+/// threshold (Dice ≥ 700‰ needs min/max ≥ 7/13). Deterministic order:
+/// story, then document.
+pub fn propose_membership_candidates(
+    documents: &[MembershipDocument],
+    stories: &[MembershipStory],
+) -> Vec<MembershipProposal> {
+    use nie_domain::MembershipCandidateSignal as Signal;
+
+    // Token forms per document, once.
+    let document_forms: Vec<HashSet<String>> =
+        documents.iter().map(|d| token_forms(&d.text)).collect();
+
+    let mut proposals = Vec::new();
+    for story in stories {
+        let label_key = name_key(&story.label);
+        let member_ids: HashSet<DocumentId> = story.members.iter().map(|m| m.document_id).collect();
+        // Names that reference this story: its label and its members'
+        // file names and heading titles.
+        let mut reference_keys: HashSet<String> = HashSet::new();
+        if !label_key.is_empty() {
+            reference_keys.insert(label_key.clone());
+        }
+        for member in &story.members {
+            reference_keys.insert(name_key(&member.file_stem));
+            if let Some(title) = &member.heading_title {
+                reference_keys.insert(name_key(title));
+            }
+        }
+        reference_keys.remove("");
+
+        // Inverted index over member token forms for similarity.
+        let member_forms: Vec<HashSet<String>> =
+            story.members.iter().map(|m| token_forms(&m.text)).collect();
+        let mut postings: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, forms) in member_forms.iter().enumerate() {
+            if forms.len() < MOVE_AND_EDIT_MIN_TOKENS {
+                continue;
+            }
+            for form in forms {
+                postings.entry(form.as_str()).or_default().push(index);
+            }
+        }
+
+        for (doc_index, document) in documents.iter().enumerate() {
+            if member_ids.contains(&document.document_id) {
+                continue;
+            }
+            let mut signals = Vec::new();
+            if !label_key.is_empty()
+                && document
+                    .heading_title
+                    .as_deref()
+                    .is_some_and(|title| name_key(title) == label_key)
+            {
+                signals.push(Signal::HeadingTitle);
+            }
+            if !label_key.is_empty() && name_key(&document.file_stem) == label_key {
+                signals.push(Signal::FileName);
+            }
+            if document
+                .frontmatter_values
+                .iter()
+                .any(|value| reference_keys.contains(&reference_key(value)))
+            {
+                signals.push(Signal::Frontmatter);
+            }
+            if document
+                .wikilink_targets
+                .iter()
+                .any(|target| reference_keys.contains(&reference_key(target)))
+            {
+                signals.push(Signal::Wikilink);
+            }
+
+            // Similarity to the best current member.
+            let forms = &document_forms[doc_index];
+            if forms.len() >= MOVE_AND_EDIT_MIN_TOKENS && !postings.is_empty() {
+                let mut shared: HashMap<usize, usize> = HashMap::new();
+                for form in forms {
+                    if let Some(indices) = postings.get(form.as_str()) {
+                        for &index in indices {
+                            *shared.entry(index).or_default() += 1;
+                        }
+                    }
+                }
+                let mut best: Option<(u16, DocumentId)> = None;
+                for (index, shared_count) in shared {
+                    let other = member_forms[index].len();
+                    let (min, max) = (forms.len().min(other), forms.len().max(other));
+                    if min * 13 < max * 7 {
+                        continue;
+                    }
+                    let score = dice_permille(shared_count, forms.len(), other);
+                    if score >= MEMBERSHIP_SIMILARITY_THRESHOLD_PERMILLE
+                        && best.is_none_or(|(best_score, _)| score > best_score)
+                    {
+                        best = Some((score, story.members[index].document_id));
+                    }
+                }
+                if let Some((score_permille, member)) = best {
+                    signals.push(Signal::MemberSimilarity {
+                        score_permille,
+                        member,
+                    });
+                }
+            }
+
+            if !signals.is_empty() {
+                proposals.push(MembershipProposal {
+                    story_id: story.story_id,
+                    document_id: document.document_id,
+                    signals,
+                });
+            }
+        }
+    }
+    proposals.sort_by(|a, b| {
+        (a.story_id.as_uuid(), a.document_id.as_uuid())
+            .cmp(&(b.story_id.as_uuid(), b.document_id.as_uuid()))
+    });
+    proposals
+}

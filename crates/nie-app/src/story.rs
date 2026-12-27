@@ -127,6 +127,9 @@ impl App {
         let record = self.judgement(JudgementKind::CreateStory, judgement, None)?;
         let story = Story::new(self.ids().story_id(), label, description, self.now_ms())?;
         self.store_mut().create_story(&story, &record)?;
+        // A new story can already have candidates among existing
+        // documents, by label signals alone (DEC-022).
+        self.generate_membership_candidates_best_effort();
         Ok(story)
     }
 
@@ -146,6 +149,9 @@ impl App {
         let record = self.judgement(JudgementKind::RenameStory, judgement, None)?;
         self.store_mut()
             .rename_story(story, renamed.label(), &record, renamed.updated_at_ms())?;
+        // The label is a signal; a rename may match documents the old
+        // label did not (DEC-022).
+        self.generate_membership_candidates_best_effort();
         Ok(renamed)
     }
 
@@ -167,6 +173,26 @@ impl App {
             self.now_ms(),
         );
         self.store_mut().add_membership(&membership, &record)?;
+        // The same decision resolves any pending candidate for the pair:
+        // a member is never still proposed (DEC-022).
+        if let MembershipTarget::Document(document) = target {
+            let judgement_id = self.ids().judgement_id();
+            let now_ms = self.now_ms();
+            self.store_mut()
+                .resolve_membership_candidate_for_membership(
+                    judgement_id,
+                    story,
+                    document,
+                    role,
+                    membership.id(),
+                    judgement.decided_by(),
+                    judgement.reason().map(str::to_string),
+                    now_ms,
+                )?;
+        }
+        // A new member is a new similarity and reference signal for
+        // other documents (DEC-022).
+        self.generate_membership_candidates_best_effort();
         Ok(membership)
     }
 

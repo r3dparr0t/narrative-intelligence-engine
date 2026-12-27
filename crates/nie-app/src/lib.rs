@@ -14,6 +14,7 @@ mod clock;
 mod continuity;
 mod ids;
 mod jobs;
+mod membership_candidates;
 mod search;
 mod settings;
 mod story;
@@ -24,8 +25,8 @@ pub use clock::{Clock, SystemClock};
 pub use ids::{AppIds, RandomIds};
 pub use jobs::{ControlHandle, JobController, JobError, JobOutcome, JobState, JobStatus};
 pub use settings::{
-    load_or_default, load_settings, save_settings, Language, OllamaSettings, Settings, SettingsError,
-    DEFAULT_PORT, MIN_PORT, SETTINGS_FILE,
+    load_or_default, load_settings, save_settings, Language, OllamaSettings, Settings,
+    SettingsError, DEFAULT_PORT, MIN_PORT, SETTINGS_FILE,
 };
 pub use story::{HumanJudgement, StoryCandidate, StoryView};
 pub use workspace::{Workspace, WorkspaceError};
@@ -34,16 +35,17 @@ pub use workspace::{Workspace, WorkspaceError};
 // depending on the domain crate.
 pub use nie_domain::{
     BlockId, ContinuityBasis, ContinuityDecision, ContinuityJudgement, ContinuityKind,
-    ContinuityRank, DocumentId, DocumentLifecycle, HypothesisId, JudgementId, MembershipId,
-    MembershipRole, MembershipTarget, ReviewState, Story, StoryId, StoryLink, StoryLinkId,
-    StoryLinkKind, StoryMembership,
+    ContinuityRank, DocumentId, DocumentLifecycle, HypothesisId, JudgementId,
+    MembershipCandidateDecision, MembershipCandidateId, MembershipCandidateJudgement,
+    MembershipCandidateSignal, MembershipId, MembershipRole, MembershipTarget, ReviewState, Story,
+    StoryId, StoryLink, StoryLinkId, StoryLinkKind, StoryMembership,
 };
-pub use nie_storage::{HypothesisDocument, HypothesisRecord, StoreError, StoredBlock};
+pub use nie_storage::{
+    HypothesisDocument, HypothesisRecord, MembershipCandidateRecord, StoreError, StoredBlock,
+};
 
 // Re-exported so the web layer can name the job's phases without depending on the ingest crate.
 pub use nie_ingest::Phase;
 
 // Re-exported so the web layer can show search results without depending on the search crate.
-pub use nie_search::{
-    Fidelity as SearchFidelity, HitStory, SearchHit, SearchMatch, SearchResults,
-};
+pub use nie_search::{Fidelity as SearchFidelity, HitStory, SearchHit, SearchMatch, SearchResults};

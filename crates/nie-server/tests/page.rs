@@ -158,14 +158,26 @@ fn the_page_has_a_search_box_and_a_results_list() {
         );
     }
     // Results show the exact fragment highlighted in its context, path pinned ltr.
-    assert!(PAGE.contains("createElement(\"mark\")"), "matches are not highlighted");
-    assert!(PAGE.contains("fragment_start"), "the page ignores the fragment range");
+    assert!(
+        PAGE.contains("createElement(\"mark\")"),
+        "matches are not highlighted"
+    );
+    assert!(
+        PAGE.contains("fragment_start"),
+        "the page ignores the fragment range"
+    );
     // Story filtering (DEC-021): the dropdowns feed story/role parameters and
     // hits show their memberships with localized role names.
     assert!(PAGE.contains("&story="), "the page never filters by story");
     assert!(PAGE.contains("&role="), "the page never filters by role");
-    assert!(PAGE.contains("search_all_stories"), "no all-stories option label");
-    assert!(PAGE.contains("hit_in_story"), "hits do not show story context");
+    assert!(
+        PAGE.contains("search_all_stories"),
+        "no all-stories option label"
+    );
+    assert!(
+        PAGE.contains("hit_in_story"),
+        "hits do not show story context"
+    );
     for role in ["primary", "frame", "embedded", "parallel", "excerpt"] {
         assert!(
             PAGE.contains(&format!("role_{role}")),
@@ -176,13 +188,22 @@ fn the_page_has_a_search_box_and_a_results_list() {
 
 #[test]
 fn the_page_has_a_stories_section() {
-    for id in ["stories-card", "story-label-input", "story-create-button", "stories-list", "stories-status"] {
+    for id in [
+        "stories-card",
+        "story-label-input",
+        "story-create-button",
+        "stories-list",
+        "stories-status",
+    ] {
         assert!(
             PAGE.contains(&format!("id=\"{id}\"")),
             "the page has no #{id}"
         );
     }
-    assert!(PAGE.contains("/api/stories"), "the page never asks for stories");
+    assert!(
+        PAGE.contains("/api/stories"),
+        "the page never asks for stories"
+    );
 }
 
 #[test]
@@ -209,4 +230,37 @@ fn the_page_has_a_continuity_review_section() {
         PAGE.contains("hypothesis-decide"),
         "review controls are not lockable"
     );
+}
+
+#[test]
+fn the_page_has_a_membership_candidates_section() {
+    for id in ["candidates-list", "candidates-status"] {
+        assert!(
+            PAGE.contains(&format!("id=\"{id}\"")),
+            "the page has no #{id}"
+        );
+    }
+    // Accept carries a role choice; both decisions post to the candidate
+    // endpoints and are disabled while a job runs.
+    assert!(
+        PAGE.contains("/api/membership-candidates"),
+        "the page never asks for membership candidates"
+    );
+    assert!(
+        PAGE.contains("candidate-decide"),
+        "candidate controls are not lockable"
+    );
+    assert!(PAGE.contains("CANDIDATE_ROLES"), "no role choice on accept");
+    for signal in [
+        "heading_title",
+        "file_name",
+        "frontmatter",
+        "wikilink",
+        "member_similarity",
+    ] {
+        assert!(
+            PAGE.contains(&format!("candidate_signal_{signal}")),
+            "no localized words for signal {signal}"
+        );
+    }
 }

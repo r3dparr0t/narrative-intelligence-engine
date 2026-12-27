@@ -48,29 +48,29 @@ pub struct StoredBlock {
     pub raw_end: i64,
 }
 
-fn corrupt(message: impl Into<String>) -> StoreError {
+pub(crate) fn corrupt(message: impl Into<String>) -> StoreError {
     StoreError::CorruptRow(message.into())
 }
 
-fn invalid(message: impl Into<String>) -> StoreError {
+pub(crate) fn invalid(message: impl Into<String>) -> StoreError {
     StoreError::InvalidStoryOperation(message.into())
 }
 
-fn story_text(id: StoryId) -> String {
+pub(crate) fn story_text(id: StoryId) -> String {
     id.as_uuid().to_string()
 }
 
-fn story_from(text: &str) -> Result<StoryId, StoreError> {
+pub(crate) fn story_from(text: &str) -> Result<StoryId, StoreError> {
     Uuid::parse_str(text)
         .map(StoryId::from_uuid)
         .map_err(|_| corrupt(format!("`{text}` is not a story id")))
 }
 
-fn membership_text(id: MembershipId) -> String {
+pub(crate) fn membership_text(id: MembershipId) -> String {
     id.as_uuid().to_string()
 }
 
-fn membership_from(text: &str) -> Result<MembershipId, StoreError> {
+pub(crate) fn membership_from(text: &str) -> Result<MembershipId, StoreError> {
     Uuid::parse_str(text)
         .map(MembershipId::from_uuid)
         .map_err(|_| corrupt(format!("`{text}` is not a membership id")))
@@ -86,17 +86,17 @@ fn link_from(text: &str) -> Result<StoryLinkId, StoreError> {
         .map_err(|_| corrupt(format!("`{text}` is not a story link id")))
 }
 
-fn judgement_text(id: JudgementId) -> String {
+pub(crate) fn judgement_text(id: JudgementId) -> String {
     id.as_uuid().to_string()
 }
 
-fn judgement_from(text: &str) -> Result<JudgementId, StoreError> {
+pub(crate) fn judgement_from(text: &str) -> Result<JudgementId, StoreError> {
     Uuid::parse_str(text)
         .map(JudgementId::from_uuid)
         .map_err(|_| corrupt(format!("`{text}` is not a judgement id")))
 }
 
-fn review_text(state: ReviewState) -> &'static str {
+pub(crate) fn review_text(state: ReviewState) -> &'static str {
     match state {
         ReviewState::Unreviewed => "unreviewed",
         ReviewState::Accepted => "accepted",
@@ -105,7 +105,7 @@ fn review_text(state: ReviewState) -> &'static str {
     }
 }
 
-fn review_from(text: &str) -> Result<ReviewState, StoreError> {
+pub(crate) fn review_from(text: &str) -> Result<ReviewState, StoreError> {
     Ok(match text {
         "unreviewed" => ReviewState::Unreviewed,
         "accepted" => ReviewState::Accepted,
@@ -115,7 +115,10 @@ fn review_from(text: &str) -> Result<ReviewState, StoreError> {
     })
 }
 
-fn insert_judgement(tx: &Transaction<'_>, judgement: &StoryJudgement) -> Result<(), StoreError> {
+pub(crate) fn insert_judgement(
+    tx: &Transaction<'_>,
+    judgement: &StoryJudgement,
+) -> Result<(), StoreError> {
     tx.execute(
         "INSERT INTO story_judgement (judgement_id, kind, decided_by, reason, candidate_ref, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -185,7 +188,10 @@ fn require_target(tx: &Transaction<'_>, target: MembershipTarget) -> Result<(), 
     }
 }
 
-fn insert_membership(tx: &Transaction<'_>, membership: &StoryMembership) -> Result<(), StoreError> {
+pub(crate) fn insert_membership(
+    tx: &Transaction<'_>,
+    membership: &StoryMembership,
+) -> Result<(), StoreError> {
     require_story(tx, membership.story_id())?;
     require_target(tx, membership.target())?;
     let (document_id, block_id) = match membership.target() {
@@ -774,8 +780,7 @@ impl Store {
             return Ok(None);
         };
         let parse_uuid = |text: &str| {
-            Uuid::parse_str(text)
-                .map_err(|_| corrupt(format!("stored id `{text}` is not a uuid")))
+            Uuid::parse_str(text).map_err(|_| corrupt(format!("stored id `{text}` is not a uuid")))
         };
         Ok(Some(BlockDocument {
             document_id: DocumentId::from_uuid(parse_uuid(&document)?),

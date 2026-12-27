@@ -19,6 +19,7 @@ mod codec;
 mod commit;
 mod continuity;
 mod error;
+mod membership_candidates;
 mod schema;
 mod store;
 mod story;
@@ -28,8 +29,12 @@ pub use commit::{
     NewDocumentRecord, ObservationRecord, ParseRecord, Reactivation, RenameRecord, RevisionPayload,
     RevisionRecord, ScanCommit, ScanReceipt, TombstoneRecord,
 };
-pub use error::{IntegrityProblem, StoreError};
-pub use schema::SCHEMA_VERSION;
-pub use store::{Store, StoredDocument, StoredRoot, BLOB_DIR, DATABASE_FILE, StoredHypothesis, StoredObservation, StoredRevision};
 pub use continuity::{HypothesisDocument, HypothesisRecord};
+pub use error::{IntegrityProblem, StoreError};
+pub use membership_candidates::{MembershipCandidateRecord, NewMembershipCandidate};
+pub use schema::SCHEMA_VERSION;
+pub use store::{
+    Store, StoredDocument, StoredHypothesis, StoredObservation, StoredRevision, StoredRoot,
+    BLOB_DIR, DATABASE_FILE,
+};
 pub use story::{BlockDocument, StoredBlock};

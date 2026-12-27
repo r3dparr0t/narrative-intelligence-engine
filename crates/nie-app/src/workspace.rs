@@ -8,13 +8,13 @@ use nie_storage::StoredRoot;
 use crate::app::{App, AppConfig, AppError};
 use crate::jobs::{JobController, JobError, JobStatus};
 use crate::search::{build_index, current_key, run, story_scope, IndexKey};
+use crate::settings::{load_or_default, save_settings, Language, Settings, SettingsError};
 use crate::story::{HumanJudgement, StoryView};
 use nie_domain::{
-    ContinuityJudgement, HypothesisId, MembershipRole, MembershipTarget, ReviewState, Story,
-    StoryId, StoryMembership,
+    ContinuityJudgement, HypothesisId, MembershipCandidateId, MembershipRole, MembershipTarget,
+    ReviewState, Story, StoryId, StoryMembership,
 };
-use nie_storage::HypothesisRecord;
-use crate::settings::{load_or_default, save_settings, Language, Settings, SettingsError};
+use nie_storage::{HypothesisRecord, MembershipCandidateRecord};
 
 /// Why a workspace request was refused.
 #[derive(Debug, thiserror::Error)]
@@ -95,7 +95,9 @@ impl Workspace {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// The current settings.
@@ -163,7 +165,10 @@ impl Workspace {
     }
 
     /// Set the Ollama address, or `None` to find it automatically.
-    pub fn change_ollama_address(&self, address: Option<String>) -> Result<Settings, WorkspaceError> {
+    pub fn change_ollama_address(
+        &self,
+        address: Option<String>,
+    ) -> Result<Settings, WorkspaceError> {
         self.change("Ollama address", |_, next| {
             next.ollama.address = address;
             Ok(())
@@ -199,7 +204,10 @@ impl Workspace {
                 what: "vault folder",
             });
         }
-        let id = state.settings.active_vault.ok_or(WorkspaceError::NoActiveVault)?;
+        let id = state
+            .settings
+            .active_vault
+            .ok_or(WorkspaceError::NoActiveVault)?;
         let current = state
             .app
             .vaults()?
@@ -218,7 +226,10 @@ impl Workspace {
     /// Start the analysis job on the active vault. Returns the job's number.
     pub fn start_job(&self) -> Result<u64, WorkspaceError> {
         let state = self.lock();
-        let vault = state.settings.active_vault.ok_or(WorkspaceError::NoActiveVault)?;
+        let vault = state
+            .settings
+            .active_vault
+            .ok_or(WorkspaceError::NoActiveVault)?;
         let config = self.config.clone();
         self.jobs.start(vault, move || App::open(config))?;
         Ok(self.jobs.status().job_number)
@@ -381,6 +392,37 @@ impl Workspace {
         judgement: &HumanJudgement,
     ) -> Result<ContinuityJudgement, WorkspaceError> {
         self.judgement_write(|app| app.reject_hypothesis(hypothesis, judgement))
+    }
+
+    /// Story-membership candidates with judging context (DEC-022).
+    /// Read-only, so it answers while a job runs, like hypotheses.
+    pub fn membership_candidates(
+        &self,
+        state: Option<ReviewState>,
+    ) -> Result<Vec<MembershipCandidateRecord>, WorkspaceError> {
+        Ok(self.lock().app.membership_candidates(state)?)
+    }
+
+    /// Accept a membership candidate with a recorded judgement and the
+    /// chosen role (DEC-022). Locked while a job runs, like other
+    /// judgement writes.
+    pub fn accept_membership_candidate(
+        &self,
+        candidate: MembershipCandidateId,
+        role: MembershipRole,
+        judgement: &HumanJudgement,
+    ) -> Result<StoryMembership, WorkspaceError> {
+        self.judgement_write(|app| app.accept_membership_candidate(candidate, role, judgement))
+    }
+
+    /// Reject a membership candidate with a recorded judgement: the pair
+    /// does not resurface. Locked while a job runs.
+    pub fn reject_membership_candidate(
+        &self,
+        candidate: MembershipCandidateId,
+        judgement: &HumanJudgement,
+    ) -> Result<(), WorkspaceError> {
+        self.judgement_write(|app| app.reject_membership_candidate(candidate, judgement))
     }
 
     /// Merge two stories by a recorded judgement (ST6).

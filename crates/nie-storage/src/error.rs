@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use nie_domain::{
-    BlockId, BlockTreeError, DocumentId, HypothesisId, MembershipId, RevisionId, SourceRootId,
-    StoryId, StoryLinkId,
+    BlockId, BlockTreeError, DocumentId, HypothesisId, MembershipCandidateId, MembershipId,
+    RevisionId, SourceRootId, StoryId, StoryLinkId,
 };
 
 use crate::blob::BlobError;
@@ -96,6 +96,9 @@ pub enum StoreError {
     /// decision recorded twice, ...).
     #[error("continuity judgement refused: {0}")]
     InvalidContinuityOperation(String),
+    /// A story-membership candidate is not in the store.
+    #[error("story-membership candidate {0} is not in the store")]
+    UnknownMembershipCandidate(MembershipCandidateId),
     /// A stored row could not be read back (corruption or a bug).
     #[error("corrupt row: {0}")]
     CorruptRow(String),

@@ -53,9 +53,11 @@ impl From<WorkspaceError> for ApiError {
                 message,
                 field: Some(field),
             },
-            WorkspaceError::Settings(_) => {
-                Self::new(StatusCode::INTERNAL_SERVER_ERROR, "settings_unusable", message)
-            }
+            WorkspaceError::Settings(_) => Self::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "settings_unusable",
+                message,
+            ),
             WorkspaceError::App(AppError::NotADirectory(_) | AppError::NonUtf8Path(_)) => {
                 Self::new(StatusCode::BAD_REQUEST, "not_a_directory", message)
             }
@@ -83,18 +85,27 @@ impl From<WorkspaceError> for ApiError {
             WorkspaceError::App(AppError::Store(StoreError::InvalidStoryOperation(_))) => {
                 Self::new(StatusCode::CONFLICT, "story_conflict", message)
             }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownMembershipCandidate(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_candidate", message)
+            }
             WorkspaceError::App(AppError::Store(StoreError::UnknownHypothesis(_))) => {
                 Self::new(StatusCode::NOT_FOUND, "unknown_hypothesis", message)
             }
-            WorkspaceError::App(AppError::Store(
-                StoreError::InvalidContinuityOperation(_),
-            )) => Self::new(StatusCode::CONFLICT, "hypothesis_conflict", message),
-            WorkspaceError::App(_) => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message),
+            WorkspaceError::App(AppError::Store(StoreError::InvalidContinuityOperation(_))) => {
+                Self::new(StatusCode::CONFLICT, "hypothesis_conflict", message)
+            }
+            WorkspaceError::App(_) => {
+                Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
+            }
             WorkspaceError::Job(JobError::AlreadyRunning) => {
                 Self::new(StatusCode::CONFLICT, "already_running", message)
             }
-            WorkspaceError::Job(JobError::NotRunning) => Self::new(StatusCode::CONFLICT, "not_running", message),
-            WorkspaceError::Job(JobError::NotPaused) => Self::new(StatusCode::CONFLICT, "not_paused", message),
+            WorkspaceError::Job(JobError::NotRunning) => {
+                Self::new(StatusCode::CONFLICT, "not_running", message)
+            }
+            WorkspaceError::Job(JobError::NotPaused) => {
+                Self::new(StatusCode::CONFLICT, "not_paused", message)
+            }
             WorkspaceError::NoActiveVault => Self::new(StatusCode::CONFLICT, "no_vault", message),
             WorkspaceError::FolderStillExists(_) => {
                 Self::new(StatusCode::CONFLICT, "folder_still_exists", message)

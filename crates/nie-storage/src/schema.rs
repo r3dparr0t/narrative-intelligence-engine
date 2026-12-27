@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::StoreError;
 
 /// The schema version this build writes and understands (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// Version 1. Strict tables, foreign keys on, one live document per path, one revision per
 /// (document, hash). Blobs live outside the database, named by `content_hash`.
@@ -179,6 +179,48 @@ CREATE INDEX continuity_judgement_hypothesis
     ON continuity_judgement (hypothesis_id, created_at);
 ";
 
+/// Version 4. Story-membership candidates (DEC-022): deterministic signals
+/// propose that a live document belongs to an existing story; only a
+/// recorded human judgement accepts one, creating the membership through
+/// the story judgement gate in the same transaction. The resurface key is
+/// the (story, document) pair: a judged pair is never proposed again,
+/// whatever signal fires later. Judgements are append-only, beside
+/// `story_judgement` and `continuity_judgement` in shape.
+const V4: &str = "
+CREATE TABLE story_membership_candidate (
+    candidate_id  INTEGER PRIMARY KEY,
+    story_id      TEXT NOT NULL REFERENCES story (story_id),
+    document_id   TEXT NOT NULL REFERENCES document (document_id),
+    signals_json  TEXT NOT NULL,
+    rule          TEXT NOT NULL,
+    review_state  TEXT NOT NULL CHECK (review_state IN
+                      ('unreviewed', 'accepted', 'rejected', 'needs_more_evidence')),
+    created_at    INTEGER NOT NULL,
+    UNIQUE (story_id, document_id)
+) STRICT;
+CREATE INDEX story_membership_candidate_state
+    ON story_membership_candidate (review_state, candidate_id);
+
+CREATE TABLE story_membership_candidate_judgement (
+    judgement_id            TEXT PRIMARY KEY,
+    candidate_id            INTEGER NOT NULL
+                                REFERENCES story_membership_candidate (candidate_id),
+    decision                TEXT NOT NULL CHECK (decision IN ('accept', 'reject')),
+    role                    TEXT CHECK (role IN
+                                ('primary', 'frame', 'embedded', 'parallel', 'excerpt')),
+    membership_id           TEXT REFERENCES story_membership (membership_id),
+    decided_by              TEXT NOT NULL,
+    reason                  TEXT,
+    supersedes_judgement_id TEXT
+                                REFERENCES story_membership_candidate_judgement (judgement_id),
+    created_at              INTEGER NOT NULL,
+    CHECK ((decision = 'accept') = (role IS NOT NULL)),
+    CHECK ((decision = 'accept') = (membership_id IS NOT NULL))
+) STRICT;
+CREATE INDEX story_membership_candidate_judgement_candidate
+    ON story_membership_candidate_judgement (candidate_id, created_at);
+";
+
 /// Bring the database to [`SCHEMA_VERSION`]. A database from a newer build is refused, and
 /// each migration runs in one transaction together with the version bump. Existing
 /// databases upgrade in place; migrations only add tables, never rewrite stored facts.
@@ -206,6 +248,12 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
         let transaction = connection.unchecked_transaction()?;
         transaction.execute_batch(V3)?;
         transaction.execute_batch("PRAGMA user_version = 3;")?;
+        transaction.commit()?;
+    }
+    if found < 4 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(V4)?;
+        transaction.execute_batch("PRAGMA user_version = 4;")?;
         transaction.commit()?;
     }
     Ok(())

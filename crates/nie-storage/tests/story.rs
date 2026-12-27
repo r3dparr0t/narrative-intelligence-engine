@@ -65,7 +65,9 @@ fn a_v1_database_upgrades_in_place_and_story_tables_work() {
     {
         let conn = rusqlite::Connection::open(data.join(DATABASE_FILE)).unwrap();
         conn.execute_batch(
-            "DROP TABLE continuity_judgement;
+            "DROP TABLE story_membership_candidate_judgement;
+             DROP TABLE story_membership_candidate;
+             DROP TABLE continuity_judgement;
              DROP TABLE story_link;
              DROP TABLE story_membership;
              DROP TABLE story_judgement;
@@ -78,7 +80,7 @@ fn a_v1_database_upgrades_in_place_and_story_tables_work() {
     // Reopening migrates to the current schema without losing the document or its bytes.
     let mut store = Store::open(&data, &[]).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 3);
+    assert_eq!(SCHEMA_VERSION, 4);
     let docs = store.documents(root).unwrap();
     assert_eq!(docs.len(), 1);
     assert_eq!(store.raw_bytes(rev).unwrap().bytes(), bytes);

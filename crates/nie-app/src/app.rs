@@ -4,9 +4,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use nie_domain::{DecodedSource, ParsedDocument, RevisionStatus, SourceRootId};
 use nie_ingest::{
-    match_identity, parse, scan_with, Control, Flow, FileContent, NoControl, Phase, IdentityConfig, IdentityError, KnownDocument,
-    KnownRevision, ParseError, ParserConfig, PreviousState, ScanConfig, ScanError, ScanIssue,
-    ScanOutcome,
+    match_identity, parse, scan_with, Control, FileContent, Flow, IdentityConfig, IdentityError,
+    KnownDocument, KnownRevision, NoControl, ParseError, ParserConfig, Phase, PreviousState,
+    ScanConfig, ScanError, ScanIssue, ScanOutcome,
 };
 use nie_storage::{
     NewDocumentRecord, ObservationRecord, ParseRecord, Reactivation, RenameRecord, RevisionPayload,
@@ -78,6 +78,8 @@ pub struct IngestReport {
     pub tombstones: usize,
     /// Continuity hypotheses proposed.
     pub hypotheses: usize,
+    /// Story-membership candidates newly proposed after this ingest (DEC-022).
+    pub membership_candidates: usize,
     /// New revisions stored without a parse because they are not valid UTF-8 or are binary.
     pub unparsed_revisions: usize,
     /// New revisions that are above the size cap (hash only).
@@ -200,12 +202,14 @@ fn prepare(content: FileContent, parser: &ParserConfig) -> Result<Prepared, AppE
                     Box::new(parsed),
                 ))
             }
-            Err(failure) => Ok(Prepared::Unparsed(
-                match RevisionStatus::from_decode_error(&failure.error) {
-                    RevisionStatus::BinarySuspect => RevisionPayload::BinarySuspect { raw: failure.raw },
+            Err(failure) => Ok(Prepared::Unparsed(match RevisionStatus::from_decode_error(
+                &failure.error,
+            ) {
+                RevisionStatus::BinarySuspect => {
+                    RevisionPayload::BinarySuspect { raw: failure.raw }
+                }
                     _ => RevisionPayload::Undecodable { raw: failure.raw },
-                },
-            )),
+            })),
         },
     }
 }
@@ -276,7 +280,12 @@ impl App {
     /// directory, or is already registered.
     pub fn add_vault(&mut self, path: &Path) -> Result<SourceRootId, AppError> {
         let folder = Self::vault_folder(path)?;
-        if let Some(existing) = self.store.roots()?.into_iter().find(|r| r.display_path == folder) {
+        if let Some(existing) = self
+            .store
+            .roots()?
+            .into_iter()
+            .find(|r| r.display_path == folder)
+        {
             return Err(AppError::VaultAlreadyRegistered(existing.source_root_id));
         }
         let id = self.ids.source_root_id();
@@ -289,7 +298,12 @@ impl App {
     /// and its history. The flag says whether a new vault was created.
     pub fn open_vault(&mut self, path: &Path) -> Result<(SourceRootId, bool), AppError> {
         let folder = Self::vault_folder(path)?;
-        if let Some(existing) = self.store.roots()?.into_iter().find(|r| r.display_path == folder) {
+        if let Some(existing) = self
+            .store
+            .roots()?
+            .into_iter()
+            .find(|r| r.display_path == folder)
+        {
             return Ok((existing.source_root_id, false));
         }
         let id = self.ids.source_root_id();
@@ -507,6 +521,15 @@ impl App {
         }
         control.progress(Phase::Saving, 0, None);
         report.scan_id = self.store.commit_scan(commit)?.scan_id;
+        // Membership candidates are derived work after the commit
+        // (DEC-022): a generation failure is reported, never un-commits
+        // the ingest.
+        match self.generate_membership_candidates() {
+            Ok(proposed) => report.membership_candidates = proposed,
+            Err(error) => report
+                .issues
+                .push(format!("membership candidate generation failed: {error}")),
+        }
         Ok(report)
     }
 

@@ -40,15 +40,16 @@ pub use continuity::{
 pub use evidence::{EvidenceError, EvidenceFragments};
 pub use hash::{ContentHash, ContentHasher, HashAlgo};
 pub use ids::{
-    BlockId, DocumentId, HypothesisId, JudgementId, MembershipId, RevisionId, SourceRootId,
-    StoryId, StoryLinkId,
+    BlockId, DocumentId, HypothesisId, JudgementId, MembershipCandidateId, MembershipId,
+    RevisionId, SourceRootId, StoryId, StoryLinkId,
 };
 pub use offset_map::{Fidelity, MappedSource, OffsetMap, OffsetMapError, SegmentSpec};
 pub use source::{DecodeError, DecodeFailure, DecodedSource, RawSource};
 pub use span::{Decoded, DecodedSpan, Derived, DerivedSpan, Raw, RawSpan, Space, Span, SpanError};
 pub use status::{DocumentLifecycle, RevisionStatus};
 pub use story::{
-    JudgementKind, MembershipRole, MembershipTarget, Story, StoryError, StoryJudgement, StoryLink,
-    StoryLinkKind, StoryMembership,
+    JudgementKind, MembershipCandidateDecision, MembershipCandidateJudgement,
+    MembershipCandidateSignal, MembershipRole, MembershipTarget, Story, StoryError, StoryJudgement,
+    StoryLink, StoryLinkKind, StoryMembership,
 };
 pub use vault_path::{VaultPath, VaultPathError};
