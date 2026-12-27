@@ -19,6 +19,7 @@ Canonical design documents live here, in git. The Dropbox folder `Narrative-Inte
 | `decisions/DEC-012.md` | Proposed: Ollama discovery and the settings model |
 | `decisions/DEC-013.md` | Proposed: jobs (start, pause, resume, stop) and locking |
 | `decisions/DEC-014.md` | Proposed: the local web server, its guards and the nie program |
+| `decisions/DEC-015.md` | Proposed: the bilingual browser page |
 | `reviews/` | Implementation reviews and their resolutions |
 | `SEARCH_DESIGN.md`, `ROADMAP.md` | Not yet in git. Copy them unchanged from the Dropbox folder |
 

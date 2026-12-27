@@ -4,12 +4,21 @@ Local-first Rust engine that reads a Markdown/Obsidian vault and builds an evide
 
 ## Status
 
-Milestone 0 (Source Integrity), step A: `nie-domain` is implemented and tested (37 tests): raw/decoded source, coordinate-space spans, content-verified offset maps bound to their source, evidence fragments.
-Not yet built: `nie-ingest` (scan, parse, identity), `nie-storage` (SQLite, blob store), `nie-cli`.
+Milestone 0 (Source Integrity) and the browser step are implemented through step E3: `nie-domain` (source integrity), `nie-ingest` (scan, identity matching, Markdown/Obsidian parser), `nie-storage` (SQLite, blob store, atomic scan commits), `nie-app` (composition root, settings, job controller, workspace), `nie-ollama` (finding Ollama and its models) and `nie-server` (the local web server, its JSON API and guards, the bilingual English/Persian browser page, and the `nie` program).
+
+Not yet built: the human judgements that accept or reject a hypothesis, normalization and derived views, search, and Story tables. Several decisions (DEC-007, DEC-009 to DEC-015) are still proposed, awaiting the author's decision; see `docs/decisions/`.
 
 ## Requirements
 
 Rust 1.85 or newer (the dev-dependency tree needs it).
+
+## Run
+
+```sh
+cargo run -p nie-server --bin nie
+```
+
+This starts the local server on loopback (default port 7878) and opens the page in the browser. Options: `--data-dir`, `--port`, `--no-browser`, `--help`.
 
 ## Run the tests
 
@@ -21,5 +30,10 @@ cargo test
 
 ```text
 crates/nie-domain/   ids, hash, RawSource/DecodedSource, spans, OffsetMap (no I/O)
+crates/nie-ingest/   vault scan, identity matching, Markdown/Obsidian parser
+crates/nie-storage/  SQLite store, blob store, atomic scan commits
+crates/nie-app/      composition root: ingest, settings, jobs, workspace
+crates/nie-ollama/   finding Ollama and listing its models
+crates/nie-server/   local web server, JSON API, embedded page, the nie program
 docs/                design documents and the decision log
 ```

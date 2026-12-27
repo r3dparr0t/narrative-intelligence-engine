@@ -1,0 +1,139 @@
+//! The embedded browser page (PRODUCT_REQUIREMENTS UI-1, UI-3, UI-6 to UI-14, step E3).
+//! These tests read the page as text: they pin the controls, the API endpoints it must use,
+//! the bilingual catalogs and the right-to-left handling, without snapshotting the whole page.
+
+use std::collections::BTreeSet;
+
+const PAGE: &str = include_str!("../src/index.html");
+
+/// The keys of one catalog (`en` or `fa`) inside `const CATALOGS = { ... }` in the page.
+/// Catalog entries are written one per line as `"key": "text",`.
+fn catalog_keys(language: &str) -> BTreeSet<String> {
+    let start_marker = format!("\n  {language}: {{");
+    let start = PAGE
+        .find(&start_marker)
+        .unwrap_or_else(|| panic!("the page has no {language} catalog"));
+    let body = &PAGE[start + start_marker.len()..];
+    // The catalog ends at the first line that is only the closing brace of the object.
+    let end = body
+        .find("\n  }")
+        .unwrap_or_else(|| panic!("the {language} catalog is not closed"));
+    let mut keys = BTreeSet::new();
+    for line in body[..end].lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix('"') {
+            if let Some((key, _)) = rest.split_once('"') {
+                assert!(
+                    keys.insert(key.to_string()),
+                    "duplicate key {key} in {language}"
+                );
+            }
+        }
+    }
+    keys
+}
+
+#[test]
+fn catalogs_have_identical_keys() {
+    let english = catalog_keys("en");
+    let persian = catalog_keys("fa");
+    assert!(!english.is_empty(), "the English catalog is empty");
+    let only_english: Vec<_> = english.difference(&persian).collect();
+    let only_persian: Vec<_> = persian.difference(&english).collect();
+    assert!(
+        only_english.is_empty() && only_persian.is_empty(),
+        "catalog keys differ; only in en: {only_english:?}, only in fa: {only_persian:?}"
+    );
+}
+
+#[test]
+fn the_page_has_the_gear_settings_and_the_job_buttons() {
+    for id in [
+        "gear-button", // UI-6: settings open from a gear icon
+        "settings-panel",
+        "model-select", // UI-7a: choose among the discovered models
+        "model-refresh",
+        "ollama-address",
+        "port-input", // UI-7b
+        "vault-path", // UI-7c / UI-3
+        "folder-browser",
+        "language-select", // UI-7d
+        "start-button",    // UI-13
+        "pause-button",
+        "resume-button",
+        "stop-button", // UI-11
+        "job-status",
+        "locked-reason", // UI-14: the reason is shown, not only disabled controls
+        "error-box",
+    ] {
+        assert!(
+            PAGE.contains(&format!("id=\"{id}\"")),
+            "the page has no #{id}"
+        );
+    }
+    // The gear is drawn, not loaded: an inline SVG with no external resource.
+    assert!(PAGE.contains("<svg"), "the gear icon is not an inline svg");
+}
+
+#[test]
+fn the_page_uses_the_api_endpoints_it_must() {
+    for endpoint in [
+        "/api/state",
+        "/api/ollama",
+        "/api/folders",
+        "/api/settings/language",
+        "/api/settings/port",
+        "/api/settings/ollama-address",
+        "/api/settings/ollama-model",
+        "/api/vault",
+        "/api/vault/moved",
+        "/api/job/start",
+        "/api/job/pause",
+        "/api/job/resume",
+        "/api/job/stop",
+    ] {
+        assert!(PAGE.contains(endpoint), "the page never calls {endpoint}");
+    }
+}
+
+#[test]
+fn persian_sets_rtl_and_paths_and_model_names_stay_ltr() {
+    // UI-8: Persian sets lang and dir on the page; the layout mirrors from dir alone.
+    assert!(
+        PAGE.contains("document.documentElement.lang"),
+        "the page never sets lang"
+    );
+    assert!(PAGE.contains("\"rtl\""), "the page never switches to rtl");
+    assert!(
+        PAGE.contains("\"ltr\""),
+        "the page never switches back to ltr"
+    );
+    // Paths and model names stay left-to-right inside right-to-left text.
+    assert!(
+        PAGE.contains("dir=\"ltr\""),
+        "no element is pinned ltr for paths/model names"
+    );
+    // First run follows the browser language when the setting is automatic (item 9).
+    assert!(
+        PAGE.contains("navigator.language"),
+        "first-run language ignores the browser"
+    );
+}
+
+#[test]
+fn the_page_loads_no_external_resources() {
+    // It must work offline (Termux): no CDN, no fonts, no scripts from elsewhere.
+    for marker in [
+        "src=\"http",
+        "href=\"http",
+        "src='http",
+        "href='http",
+        "@import",
+        "url(",
+    ] {
+        assert!(
+            !PAGE.contains(marker),
+            "the page loads something external: {marker}"
+        );
+    }
+}
