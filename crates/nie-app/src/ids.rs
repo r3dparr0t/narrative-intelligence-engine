@@ -1,4 +1,6 @@
-use nie_domain::{DocumentId, RevisionId, SourceRootId};
+use nie_domain::{
+    DocumentId, JudgementId, MembershipId, RevisionId, SourceRootId, StoryId, StoryLinkId,
+};
 use nie_ingest::IdGenerator;
 use uuid::Uuid;
 
@@ -6,6 +8,22 @@ use uuid::Uuid;
 pub trait AppIds: IdGenerator + Send {
     /// A new `SourceRootId`.
     fn source_root_id(&mut self) -> SourceRootId;
+    /// A new `StoryId`.
+    fn story_id(&mut self) -> StoryId {
+        StoryId::from_uuid(Uuid::new_v4())
+    }
+    /// A new `MembershipId`.
+    fn membership_id(&mut self) -> MembershipId {
+        MembershipId::from_uuid(Uuid::new_v4())
+    }
+    /// A new `StoryLinkId`.
+    fn story_link_id(&mut self) -> StoryLinkId {
+        StoryLinkId::from_uuid(Uuid::new_v4())
+    }
+    /// A new `JudgementId`.
+    fn judgement_id(&mut self) -> JudgementId {
+        JudgementId::from_uuid(Uuid::new_v4())
+    }
 
     /// This id source as the plain generator the identity step takes. (Trait-object upcasting
     /// is not available at the workspace's minimum Rust version, so it is spelled out.)
@@ -28,6 +46,18 @@ impl IdGenerator for RandomIds {
 impl AppIds for RandomIds {
     fn source_root_id(&mut self) -> SourceRootId {
         SourceRootId::from_uuid(Uuid::new_v4())
+    }
+    fn story_id(&mut self) -> StoryId {
+        StoryId::from_uuid(Uuid::new_v4())
+    }
+    fn membership_id(&mut self) -> MembershipId {
+        MembershipId::from_uuid(Uuid::new_v4())
+    }
+    fn story_link_id(&mut self) -> StoryLinkId {
+        StoryLinkId::from_uuid(Uuid::new_v4())
+    }
+    fn judgement_id(&mut self) -> JudgementId {
+        JudgementId::from_uuid(Uuid::new_v4())
     }
 
     fn as_generator(&mut self) -> &mut dyn IdGenerator {

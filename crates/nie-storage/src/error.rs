@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 
-use nie_domain::{BlockTreeError, DocumentId, RevisionId, SourceRootId};
+use nie_domain::{
+    BlockId, BlockTreeError, DocumentId, MembershipId, RevisionId, SourceRootId, StoryId,
+    StoryLinkId,
+};
 
 use crate::blob::BlobError;
 
@@ -70,6 +73,22 @@ pub enum StoreError {
     /// The revision has no stored bytes (an oversized file keeps only its hash).
     #[error("revision {0} has no stored bytes")]
     NoBytes(RevisionId),
+    /// A story is not in the store.
+    #[error("story {0} is not in the store")]
+    UnknownStory(StoryId),
+    /// A story membership is not in the store.
+    #[error("story membership {0} is not in the store")]
+    UnknownMembership(MembershipId),
+    /// A story link is not in the store.
+    #[error("story link {0} is not in the store")]
+    UnknownStoryLink(StoryLinkId),
+    /// A parsed block is not in the store.
+    #[error("parsed block {0} is not in the store")]
+    UnknownBlock(BlockId),
+    /// The story operation does not fit the current records (already merged,
+    /// already superseded, a split that moves nothing or everything, ...).
+    #[error("story operation refused: {0}")]
+    InvalidStoryOperation(String),
     /// A stored row could not be read back (corruption or a bug).
     #[error("corrupt row: {0}")]
     CorruptRow(String),

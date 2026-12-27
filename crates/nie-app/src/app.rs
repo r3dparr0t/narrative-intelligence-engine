@@ -106,6 +106,9 @@ pub enum AppError {
     /// Building the search index failed.
     #[error("search failed: {0}")]
     Search(#[from] nie_search::SearchError),
+    /// A story record could not be built (empty label, anonymous judgement, ...).
+    #[error("story refused: {0}")]
+    Story(#[from] nie_domain::StoryError),
     /// No vault is registered with this id.
     #[error("no vault is registered with id {0}")]
     UnknownVault(SourceRootId),
@@ -498,6 +501,18 @@ impl App {
     /// Read access to the store.
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    pub(crate) fn store_mut(&mut self) -> &mut Store {
+        &mut self.store
+    }
+
+    pub(crate) fn now_ms(&self) -> i64 {
+        self.clock.now_ms()
+    }
+
+    pub(crate) fn ids(&mut self) -> &mut dyn AppIds {
+        &mut *self.ids
     }
 
     /// The parser version parses are stored under.

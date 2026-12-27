@@ -98,6 +98,13 @@ Subdomains should be logically separated even if initially implemented in one cr
 
 A narrative relation should have a defined type and semantics. “Appears in same document” is a co-occurrence observation, not proof of friendship, causality, or shared identity.
 
+Story identity and membership (DEC-006) are implemented (DEC-018, proposed):
+`story`, `story_membership`, `story_link` and `story_judgement` tables in
+`nie-storage`, domain types in `nie-domain`, operations in `nie-app`. Only a
+recorded human judgement creates a story, membership, merge or split;
+co-occurrence and candidates never write these records directly, and rows are
+superseded, never deleted.
+
 ### 2.6 Discovery Engine
 
 Two complementary modes:

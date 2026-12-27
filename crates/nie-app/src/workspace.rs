@@ -8,6 +8,8 @@ use nie_storage::StoredRoot;
 use crate::app::{App, AppConfig, AppError};
 use crate::jobs::{JobController, JobError, JobStatus};
 use crate::search::{build_index, current_key, run, IndexKey};
+use crate::story::{HumanJudgement, StoryView};
+use nie_domain::{MembershipRole, MembershipTarget, Story, StoryId, StoryMembership};
 use crate::settings::{load_or_default, save_settings, Language, Settings, SettingsError};
 
 /// Why a workspace request was refused.
@@ -269,5 +271,65 @@ impl Workspace {
             }
         };
         Ok(run(&index, query))
+    }
+
+    /// Every story with its current memberships (DEC-018). Read-only, so it
+    /// answers while a job runs, like search.
+    pub fn stories(&self) -> Result<Vec<StoryView>, WorkspaceError> {
+        Ok(self.lock().app.stories()?)
+    }
+
+    /// Story writes are locked while a job runs: membership targets name
+    /// documents and blocks an ingest may be replacing, and the lock keeps
+    /// the judgement about the state the human actually saw.
+    fn story_write<T>(
+        &self,
+        apply: impl FnOnce(&mut App) -> Result<T, AppError>,
+    ) -> Result<T, WorkspaceError> {
+        let mut state = self.lock();
+        if self.jobs.is_busy() {
+            return Err(WorkspaceError::Locked { what: "stories" });
+        }
+        Ok(apply(&mut state.app)?)
+    }
+
+    /// Create a story by a recorded judgement.
+    pub fn create_story(
+        &self,
+        label: &str,
+        description: Option<String>,
+        judgement: &HumanJudgement,
+    ) -> Result<Story, WorkspaceError> {
+        self.story_write(|app| app.create_story(label, description, judgement))
+    }
+
+    /// Rename a story; the identity does not move (ST1).
+    pub fn rename_story(
+        &self,
+        story: StoryId,
+        label: &str,
+        judgement: &HumanJudgement,
+    ) -> Result<Story, WorkspaceError> {
+        self.story_write(|app| app.rename_story(story, label, judgement))
+    }
+
+    /// Add a membership by a recorded judgement.
+    pub fn add_membership(
+        &self,
+        story: StoryId,
+        target: MembershipTarget,
+        role: MembershipRole,
+        judgement: &HumanJudgement,
+    ) -> Result<StoryMembership, WorkspaceError> {
+        self.story_write(|app| app.add_membership(story, target, role, judgement))
+    }
+
+    /// A story's memberships; superseded ones only when asked.
+    pub fn memberships_of(
+        &self,
+        story: StoryId,
+        include_superseded: bool,
+    ) -> Result<Vec<StoryMembership>, WorkspaceError> {
+        Ok(self.lock().app.memberships_of(story, include_superseded)?)
     }
 }

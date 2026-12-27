@@ -693,3 +693,79 @@ async fn search_finds_ingested_notes_with_exact_fragments() {
         assert_eq!(body["hits"].as_array().unwrap().len(), 0, "query {query:?}");
     }
 }
+
+// ---- stories (DEC-018) ----------------------------------------------------------------
+
+#[tokio::test]
+async fn stories_can_be_created_listed_and_given_members() {
+    let fx = Fx::new();
+    let (status, body) = fx.call("GET", "/api/stories", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["stories"], json!([]));
+
+    // An empty label is invalid; the judgement gate needs a label and a human.
+    let (status, body) = fx
+        .call("POST", "/api/stories", Some(json!({"label": "  "})))
+        .await;
+    assert_eq!((status, error_code(&body)), (StatusCode::BAD_REQUEST, "invalid"));
+
+    let (status, body) = fx
+        .call(
+            "POST",
+            "/api/stories",
+            Some(json!({"label": "کاتب", "decided_by": "منوچهر", "reason": "خودش است"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let story_id = body["story"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["story"]["label"], "کاتب");
+    assert_eq!(body["story"]["memberships"], json!([]));
+
+    // Ingest one note and attach it as the primary member.
+    let vault = fx.base.join("vault-story");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(vault.join("کاتب.md"), "# کاتب\nمتن داستان\n").unwrap();
+    fx.call("PUT", "/api/vault", Some(json!({"path": vault.to_str().unwrap()}))).await;
+    fx.call("POST", "/api/job/start", None).await;
+    assert!(fx.ws.jobs().wait_idle(Duration::from_secs(30)));
+    let (_, search) = fx
+        .call("GET", &format!("/api/search?q={}", percent_encode("کاتب")), None)
+        .await;
+    let document_id = search["hits"][0]["document_id"].as_str().unwrap().to_string();
+
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{story_id}/memberships"),
+            Some(json!({"document_id": document_id, "role": "primary", "decided_by": "منوچهر"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["membership"]["role"], "primary");
+    assert_eq!(body["membership"]["document_id"], document_id);
+
+    // Unregistered roles are refused (ST2), unknown stories are named.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{story_id}/memberships"),
+            Some(json!({"document_id": document_id, "role": "hero"})),
+        )
+        .await;
+    assert_eq!((status, error_code(&body)), (StatusCode::BAD_REQUEST, "invalid"));
+    let (status, body) = fx
+        .call(
+            "POST",
+            "/api/stories/00000000-0000-0000-0000-000000000099/memberships",
+            Some(json!({"document_id": document_id, "role": "primary"})),
+        )
+        .await;
+    assert_eq!((status, error_code(&body)), (StatusCode::NOT_FOUND, "unknown_story"));
+
+    let (status, body) = fx.call("GET", "/api/stories", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let stories = body["stories"].as_array().unwrap();
+    assert_eq!(stories.len(), 1);
+    assert_eq!(stories[0]["memberships"].as_array().unwrap().len(), 1);
+    assert_eq!(stories[0]["merged_with"], json!([]));
+}

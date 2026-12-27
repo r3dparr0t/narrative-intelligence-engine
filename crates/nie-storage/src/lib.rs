@@ -20,6 +20,7 @@ mod commit;
 mod error;
 mod schema;
 mod store;
+mod story;
 
 pub use blob::{BlobError, BlobStore};
 pub use commit::{
@@ -29,3 +30,4 @@ pub use commit::{
 pub use error::{IntegrityProblem, StoreError};
 pub use schema::SCHEMA_VERSION;
 pub use store::{Store, StoredDocument, StoredRoot, BLOB_DIR, DATABASE_FILE, StoredHypothesis, StoredObservation, StoredRevision};
+pub use story::StoredBlock;

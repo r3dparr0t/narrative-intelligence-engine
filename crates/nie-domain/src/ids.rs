@@ -18,6 +18,11 @@ macro_rules! id_type {
             pub fn as_uuid(&self) -> Uuid {
                 self.0
             }
+
+            /// Parse the text form (the UUID), as the API receives it.
+            pub fn parse(text: &str) -> Option<Self> {
+                Uuid::parse_str(text).ok().map(Self)
+            }
         }
 
         impl fmt::Debug for $name {
@@ -48,3 +53,45 @@ id_type!(
     /// it, so moving the folder on disk does not change any document's identity.
     SourceRootId
 );
+id_type!(
+    /// Stable identity of a story (DEC-006). Assigned at creation, never changes;
+    /// the label is a mutable display handle, not the identity.
+    StoryId
+);
+id_type!(
+    /// Identity of one story membership record. Superseded memberships keep theirs.
+    MembershipId
+);
+id_type!(
+    /// Identity of one story link (merge or split). Superseded links keep theirs.
+    StoryLinkId
+);
+id_type!(
+    /// Identity of one recorded human judgement about stories (DEC-006 §4).
+    JudgementId
+);
+
+/// Identity of one stored parsed block. Blocks are identified by the parse that
+/// produced them: re-parsing a revision creates new blocks with new ids, and a
+/// membership pointing at an old block keeps pointing at that exact parse's block
+/// (evidence is never silently re-pointed). Storage owns the numbering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BlockId(i64);
+
+impl BlockId {
+    /// Wrap a stored block number; block numbers start at 1.
+    pub fn from_stored(number: i64) -> Option<Self> {
+        (number >= 1).then_some(Self(number))
+    }
+
+    /// The stored block number.
+    pub fn as_stored(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for BlockId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}

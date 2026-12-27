@@ -92,6 +92,7 @@ fn the_page_uses_the_api_endpoints_it_must() {
         "/api/job/resume",
         "/api/job/stop",
         "/api/search",
+        "/api/stories",
     ] {
         assert!(PAGE.contains(endpoint), "the page never calls {endpoint}");
     }
@@ -150,4 +151,15 @@ fn the_page_has_a_search_box_and_a_results_list() {
     // Results show the exact fragment highlighted in its context, path pinned ltr.
     assert!(PAGE.contains("createElement(\"mark\")"), "matches are not highlighted");
     assert!(PAGE.contains("fragment_start"), "the page ignores the fragment range");
+}
+
+#[test]
+fn the_page_has_a_stories_section() {
+    for id in ["stories-card", "story-label-input", "story-create-button", "stories-list", "stories-status"] {
+        assert!(
+            PAGE.contains(&format!("id=\"{id}\"")),
+            "the page has no #{id}"
+        );
+    }
+    assert!(PAGE.contains("/api/stories"), "the page never asks for stories");
 }

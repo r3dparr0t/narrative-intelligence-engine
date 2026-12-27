@@ -50,6 +50,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/job/resume", post(job_resume))
         .route("/api/job/stop", post(job_stop))
         .route("/api/search", get(get_search))
+        .route("/api/stories", get(get_stories).post(post_story))
+        .route("/api/stories/:id/memberships", post(post_membership))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -429,4 +431,165 @@ async fn get_search(
         .await
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "the search failed"))??;
     Ok(Json(search_json(&results)))
+}
+
+// ---- handlers: stories (DEC-018) -------------------------------------------------------
+//
+// Creating a story or a membership is a human judgement. The API records who
+// decided: `decided_by` when the caller names them, otherwise "author" — this
+// is a single-user local program, and the page is the author's own hand. An
+// explicitly empty `decided_by` is invalid, never silently replaced.
+
+fn judgement_from(map: &Map<String, Value>) -> Result<nie_app::HumanJudgement, ApiError> {
+    let decided_by = match map.get("decided_by") {
+        None | Some(Value::Null) => "author".to_string(),
+        Some(Value::String(name)) => name.clone(),
+        Some(_) => return Err(ApiError::bad_request("`decided_by` must be text")),
+    };
+    let reason = match map.get("reason") {
+        None => None,
+        Some(_) => text_or_null(map, "reason")?,
+    };
+    nie_app::HumanJudgement::new(decided_by, reason).map_err(|error| ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid",
+        message: error.to_string(),
+        field: Some("decided_by"),
+    })
+}
+
+fn membership_json(membership: &nie_app::StoryMembership) -> Value {
+    let (document_id, block_id) = match membership.target() {
+        nie_app::MembershipTarget::Document(document) => {
+            (json!(document.as_uuid().to_string()), Value::Null)
+        }
+        nie_app::MembershipTarget::Block(block) => (Value::Null, json!(block.as_stored())),
+    };
+    json!({
+        "id": membership.id().as_uuid().to_string(),
+        "story_id": membership.story_id().as_uuid().to_string(),
+        "document_id": document_id,
+        "block_id": block_id,
+        "role": membership.role().as_str(),
+        "superseded": membership.is_superseded(),
+    })
+}
+
+fn story_json(view: &nie_app::StoryView) -> Value {
+    json!({
+        "id": view.story.id().as_uuid().to_string(),
+        "label": view.story.label(),
+        "description": view.story.description(),
+        "memberships": view.memberships.iter().map(membership_json).collect::<Vec<_>>(),
+        "merged_with": view.merged_with.iter()
+            .map(|id| id.as_uuid().to_string())
+            .collect::<Vec<_>>(),
+    })
+}
+
+async fn get_stories(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let stories = app.workspace().stories()?;
+    Ok(Json(json!({
+        "stories": stories.iter().map(story_json).collect::<Vec<_>>(),
+    })))
+}
+
+async fn post_story(
+    State(app): State<AppState>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let map = object(body)?;
+    let label = match map.get("label") {
+        Some(Value::String(label)) => label.clone(),
+        Some(_) => return Err(ApiError::bad_request("`label` must be text")),
+        None => return Err(ApiError::bad_request("`label` is missing")),
+    };
+    let description = match map.get("description") {
+        None => None,
+        Some(_) => text_or_null(&map, "description")?,
+    };
+    let judgement = judgement_from(&map)?;
+    let story = app
+        .workspace()
+        .create_story(&label, description, &judgement)
+        .map_err(|error| match error {
+            // An empty label is the caller's invalid value, with its field named.
+            WorkspaceError::App(nie_app::AppError::Story(_)) => ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: error.to_string(),
+                field: Some("label"),
+            },
+            other => other.into(),
+        })?;
+    Ok(Json(json!({
+        "story": {
+            "id": story.id().as_uuid().to_string(),
+            "label": story.label(),
+            "description": story.description(),
+            "memberships": [],
+            "merged_with": [],
+        },
+    })))
+}
+
+async fn post_membership(
+    State(app): State<AppState>,
+    axum::extract::Path(story_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let story = nie_app::StoryId::parse(&story_id).ok_or_else(|| ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid",
+        message: format!("`{story_id}` is not a story id"),
+        field: Some("story_id"),
+    })?;
+    let map = object(body)?;
+    let role = match map.get("role") {
+        Some(Value::String(role)) => {
+            nie_app::MembershipRole::parse(role).ok_or_else(|| ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: format!("`{role}` is not a registered membership role"),
+                field: Some("role"),
+            })?
+        }
+        Some(_) => return Err(ApiError::bad_request("`role` must be text")),
+        None => return Err(ApiError::bad_request("`role` is missing")),
+    };
+    let target = match (map.get("document_id"), map.get("block_id")) {
+        (Some(Value::String(document)), None | Some(Value::Null)) => {
+            nie_app::MembershipTarget::Document(
+                nie_app::DocumentId::parse(document).ok_or_else(|| ApiError {
+                    status: StatusCode::BAD_REQUEST,
+                    code: "invalid",
+                    message: format!("`{document}` is not a document id"),
+                    field: Some("document_id"),
+                })?,
+            )
+        }
+        (None | Some(Value::Null), Some(Value::Number(block))) => {
+            let number = block
+                .as_i64()
+                .ok_or_else(|| ApiError::bad_request("`block_id` must be a whole number"))?;
+            nie_app::MembershipTarget::Block(nie_app::BlockId::from_stored(number).ok_or_else(
+                || ApiError {
+                    status: StatusCode::BAD_REQUEST,
+                    code: "invalid",
+                    message: format!("{number} is not a block id"),
+                    field: Some("block_id"),
+                },
+            )?)
+        }
+        _ => {
+            return Err(ApiError::bad_request(
+                "exactly one of `document_id` and `block_id` is required",
+            ))
+        }
+    };
+    let judgement = judgement_from(&map)?;
+    let membership = app
+        .workspace()
+        .add_membership(story, target, role, &judgement)?;
+    Ok(Json(json!({ "membership": membership_json(&membership) })))
 }

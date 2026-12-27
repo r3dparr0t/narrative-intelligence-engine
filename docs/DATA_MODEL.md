@@ -400,3 +400,7 @@ The graph UI must allow hiding inferred edges, showing only explicit links, or i
 
 Story is a first-class identity with stable `StoryId`, multi-role memberships,
 and human-judgement-only merge and split. See DEC-006 for the full model.
+Implemented (DEC-018, proposed) as schema v2: `story`, `story_membership`
+(exactly one of `document_id`/`block_id`, registered role), `story_link`
+(merge/split) and `story_judgement` — every story write carries its judgement
+row, and rows are superseded, never deleted.

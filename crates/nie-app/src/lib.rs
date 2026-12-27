@@ -14,6 +14,7 @@ mod ids;
 mod jobs;
 mod search;
 mod settings;
+mod story;
 mod workspace;
 
 pub use app::{App, AppConfig, AppError, IngestReport, ScanSettings};
@@ -24,7 +25,15 @@ pub use settings::{
     load_or_default, load_settings, save_settings, Language, OllamaSettings, Settings, SettingsError,
     DEFAULT_PORT, MIN_PORT, SETTINGS_FILE,
 };
+pub use story::{HumanJudgement, StoryCandidate, StoryView};
 pub use workspace::{Workspace, WorkspaceError};
+
+// Re-exported so the web layer can name story records without depending on the domain crate.
+pub use nie_domain::{
+    BlockId, DocumentId, JudgementId, MembershipId, MembershipRole, MembershipTarget, Story,
+    StoryId, StoryLink, StoryLinkId, StoryLinkKind, StoryMembership,
+};
+pub use nie_storage::{StoreError, StoredBlock};
 
 // Re-exported so the web layer can name the job's phases without depending on the ingest crate.
 pub use nie_ingest::Phase;

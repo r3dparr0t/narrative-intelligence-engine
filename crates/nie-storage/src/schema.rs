@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::StoreError;
 
 /// The schema version this build writes and understands (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Version 1. Strict tables, foreign keys on, one live document per path, one revision per
 /// (document, hash). Blobs live outside the database, named by `content_hash`.
@@ -102,8 +102,66 @@ CREATE TABLE continuity_hypothesis (
 ) STRICT;
 ";
 
+/// Version 2. Story tables (DEC-006, DEC-018): identity, membership, links, and the
+/// judgement record every one of them requires. Rows are superseded, never deleted:
+/// there is no DELETE path for these tables, and `superseded_by*` columns carry the
+/// replacement record and the judgement that decided it. A membership targets exactly
+/// one document or one parsed block; its role is one of the registered five.
+const V2: &str = "
+CREATE TABLE story (
+    story_id        TEXT PRIMARY KEY,
+    canonical_label TEXT NOT NULL,
+    description     TEXT,
+    review_state    TEXT NOT NULL CHECK (review_state IN
+                        ('unreviewed', 'accepted', 'rejected', 'needs_more_evidence')),
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE story_judgement (
+    judgement_id  TEXT PRIMARY KEY,
+    kind          TEXT NOT NULL CHECK (kind IN
+                      ('create_story', 'rename_story', 'add_membership', 'accept_candidate',
+                       'merge', 'unmerge', 'split', 'refine_membership')),
+    decided_by    TEXT NOT NULL,
+    reason        TEXT,
+    candidate_ref TEXT,
+    created_at    INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE story_membership (
+    membership_id            TEXT PRIMARY KEY,
+    story_id                 TEXT NOT NULL REFERENCES story (story_id),
+    document_id              TEXT REFERENCES document (document_id),
+    block_id                 INTEGER REFERENCES parsed_block (block_id),
+    role                     TEXT NOT NULL CHECK (role IN
+                                 ('primary', 'frame', 'embedded', 'parallel', 'excerpt')),
+    judgement_id             TEXT NOT NULL REFERENCES story_judgement (judgement_id),
+    superseded_by            TEXT REFERENCES story_membership (membership_id),
+    superseded_by_judgement  TEXT REFERENCES story_judgement (judgement_id),
+    created_at               INTEGER NOT NULL,
+    CHECK ((document_id IS NULL) != (block_id IS NULL))
+) STRICT;
+CREATE INDEX story_membership_story ON story_membership (story_id, created_at);
+CREATE INDEX story_membership_document ON story_membership (document_id);
+CREATE INDEX story_membership_block ON story_membership (block_id);
+
+CREATE TABLE story_link (
+    link_id                  TEXT PRIMARY KEY,
+    story_a                  TEXT NOT NULL REFERENCES story (story_id),
+    story_b                  TEXT NOT NULL REFERENCES story (story_id),
+    kind                     TEXT NOT NULL CHECK (kind IN ('merge', 'split')),
+    judgement_id             TEXT NOT NULL REFERENCES story_judgement (judgement_id),
+    superseded_by_judgement  TEXT REFERENCES story_judgement (judgement_id),
+    created_at               INTEGER NOT NULL,
+    CHECK (story_a != story_b)
+) STRICT;
+CREATE INDEX story_link_stories ON story_link (story_a, story_b);
+";
+
 /// Bring the database to [`SCHEMA_VERSION`]. A database from a newer build is refused, and
-/// each migration runs in one transaction together with the version bump.
+/// each migration runs in one transaction together with the version bump. Existing
+/// databases upgrade in place; migrations only add tables, never rewrite stored facts.
 pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
     let found: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if found > SCHEMA_VERSION {
@@ -116,6 +174,12 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
         let transaction = connection.unchecked_transaction()?;
         transaction.execute_batch(V1)?;
         transaction.execute_batch("PRAGMA user_version = 1;")?;
+        transaction.commit()?;
+    }
+    if found < 2 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(V2)?;
+        transaction.execute_batch("PRAGMA user_version = 2;")?;
         transaction.commit()?;
     }
     Ok(())

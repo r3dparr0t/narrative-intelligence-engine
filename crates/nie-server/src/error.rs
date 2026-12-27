@@ -1,7 +1,7 @@
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use nie_app::{AppError, JobError, SettingsError, WorkspaceError};
+use nie_app::{AppError, JobError, SettingsError, StoreError, WorkspaceError};
 use serde_json::{json, Value};
 
 /// An error the page can show: a status, a stable code, a message, and sometimes the field.
@@ -61,6 +61,27 @@ impl From<WorkspaceError> for ApiError {
             }
             WorkspaceError::App(ref app) if app.is_vault_overlap() => {
                 Self::new(StatusCode::BAD_REQUEST, "vault_overlaps_data", message)
+            }
+            WorkspaceError::App(AppError::Story(_)) => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message,
+                field: None,
+            },
+            WorkspaceError::App(AppError::Store(StoreError::UnknownStory(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_story", message)
+            }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownDocument(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_document", message)
+            }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownBlock(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_block", message)
+            }
+            WorkspaceError::App(AppError::Store(
+                StoreError::UnknownMembership(_) | StoreError::UnknownStoryLink(_),
+            )) => Self::new(StatusCode::NOT_FOUND, "not_found", message),
+            WorkspaceError::App(AppError::Store(StoreError::InvalidStoryOperation(_))) => {
+                Self::new(StatusCode::CONFLICT, "story_conflict", message)
             }
             WorkspaceError::App(_) => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message),
             WorkspaceError::Job(JobError::AlreadyRunning) => {

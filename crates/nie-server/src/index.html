@@ -36,6 +36,9 @@
   #search-results .hit-path { font-size: .88em; opacity: .75; }
   #search-results .match { margin: .25rem 0; }
   #search-results mark { background: #f59e0b55; color: inherit; border-radius: .2rem; padding: 0 .1rem; }
+  #stories-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .4rem; }
+  #stories-list .story-label { font-weight: 600; }
+  #stories-list .story-meta { font-size: .88em; opacity: .75; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -86,6 +89,17 @@
     </div>
     <p id="search-status" class="muted" aria-live="polite"></p>
     <ul id="search-results"></ul>
+  </section>
+
+  <section id="stories-card">
+    <h2 data-i18n="stories">Stories</h2>
+    <p class="muted" data-i18n="stories_hint"></p>
+    <div class="row">
+      <input id="story-label-input" class="grow" type="text" data-i18n-placeholder="story_label_placeholder">
+      <button id="story-create-button" type="button" class="primary" data-i18n="story_create">Create story</button>
+    </div>
+    <p id="stories-status" class="muted" aria-live="polite"></p>
+    <ul id="stories-list"></ul>
   </section>
 
   <section id="settings-panel" hidden>
@@ -248,7 +262,18 @@ const CATALOGS = {
     "search_empty": "Type something to search for.",
     "search_no_results": "Nothing matched in {documents} notes.",
     "search_found": "{count} of {documents} notes matched.",
-    "search_matches": "{count} matches"
+    "search_matches": "{count} matches",
+    "stories": "Stories",
+    "stories_hint": "A story is its own identity, not a folder or a file. Creating one is your decision, recorded as such.",
+    "story_label_placeholder": "Story name…",
+    "story_create": "Create story",
+    "stories_empty": "No stories yet.",
+    "story_members": "{count} members",
+    "story_merged": "merged with {count} other stories",
+    "error_unknown_story": "That story does not exist.",
+    "error_unknown_document": "That note does not exist.",
+    "error_unknown_block": "That block does not exist.",
+    "error_story_conflict": "That story change does not fit the current records."
   },
   fa: {
     "title": "NIE — موتور هوش روایی",
@@ -335,7 +360,18 @@ const CATALOGS = {
     "search_empty": "چیزی برای جست‌وجو بنویسید.",
     "search_no_results": "در {documents} یادداشت چیزی پیدا نشد.",
     "search_found": "{count} یادداشت از {documents} یادداشت پیدا شد.",
-    "search_matches": "{count} مورد"
+    "search_matches": "{count} مورد",
+    "stories": "داستان‌ها",
+    "stories_hint": "داستان هویت خودش را دارد؛ نه پوشه است و نه فایل. ساختنش تصمیم شماست و همان‌طور ثبت می‌شود.",
+    "story_label_placeholder": "نام داستان…",
+    "story_create": "ساختن داستان",
+    "stories_empty": "هنوز داستانی نیست.",
+    "story_members": "{count} عضو",
+    "story_merged": "با {count} داستان دیگر یکی شده است",
+    "error_unknown_story": "چنین داستانی وجود ندارد.",
+    "error_unknown_document": "چنین یادداشتی وجود ندارد.",
+    "error_unknown_block": "چنین بلوکی وجود ندارد.",
+    "error_story_conflict": "این تغییر با ثبت‌های فعلی داستان نمی‌خواند."
   }
 };
 let lang = "en";
@@ -344,6 +380,7 @@ let ollama = null;         // last /api/ollama answer
 let vaultMissing = false;  // the active vault folder has disappeared (UI-9, item E)
 let folderHere = null;     // folder browser: {path, parent, home, folders}
 let searchAnswer = null;   // last /api/search answer, kept across language switches
+let storiesAnswer = null;  // last /api/stories answer, kept across language switches
 
 const $ = (id) => document.getElementById(id);
 const t = (key, vars) => {
@@ -406,6 +443,7 @@ function applyLanguage(next) {
   document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
   render();
   renderSearch();
+  renderStories();
 }
 
 // ---- rendering ---------------------------------------------------------------
@@ -447,6 +485,7 @@ function render() {
       : outcome.kind === "stopped" ? t("outcome_stopped")
       : t("outcome_failed", { message: outcome.message });
   $("search-button").disabled = !state.vault;
+  $("story-create-button").disabled = locked;
   $("start-button").disabled = jobActive() || !state.vault;
   $("pause-button").disabled = job.state !== "running";
   $("resume-button").disabled = job.state !== "paused";
@@ -721,6 +760,48 @@ $("search-input").addEventListener("keydown", (event) => {
   if (event.key === "Enter") act(runSearch);
 });
 
+// ---- stories (DEC-018) ------------------------------------------------------------
+// Minimal on purpose: list and create. Membership, merge and split live in the
+// API for now; the page does not half-build a review workflow.
+function renderStories() {
+  const list = $("stories-list");
+  list.innerHTML = "";
+  if (!storiesAnswer) return;
+  const stories = storiesAnswer.stories;
+  $("stories-status").textContent = stories.length === 0 ? t("stories_empty") : "";
+  for (const story of stories) {
+    const li = document.createElement("li");
+    const label = document.createElement("span");
+    label.className = "story-label";
+    label.textContent = story.label;
+    li.appendChild(label);
+    const meta = document.createElement("span");
+    meta.className = "story-meta";
+    let text = " · " + t("story_members", { count: num(story.memberships.length) });
+    if (story.merged_with.length > 0) {
+      text += " · " + t("story_merged", { count: num(story.merged_with.length) });
+    }
+    meta.textContent = text;
+    li.appendChild(meta);
+    list.appendChild(li);
+  }
+}
+async function loadStories() {
+  storiesAnswer = await api("GET", "/api/stories");
+  renderStories();
+}
+async function createStory() {
+  const label = $("story-label-input").value.trim();
+  if (!label) return;
+  await api("POST", "/api/stories", { label });
+  $("story-label-input").value = "";
+  await loadStories();
+}
+$("story-create-button").addEventListener("click", () => act(createStory));
+$("story-label-input").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") act(createStory);
+});
+
 // ---- first load ------------------------------------------------------------------
 (async () => {
   applyLanguage(browserLanguage());
@@ -731,6 +812,7 @@ $("search-input").addEventListener("keydown", (event) => {
       $("gear-button").setAttribute("aria-expanded", "true");
     }
     loadOllama();
+    loadStories().catch(showError);
   } catch (error) {
     showError(error);
   }

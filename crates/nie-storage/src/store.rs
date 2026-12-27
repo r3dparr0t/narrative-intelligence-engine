@@ -30,7 +30,7 @@ const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 /// directory that lives outside every vault (SOURCE_CONTRACT R2).
 #[derive(Debug)]
 pub struct Store {
-    connection: Connection,
+    pub(crate) connection: Connection,
     blobs: BlobStore,
     data_dir: PathBuf,
 }

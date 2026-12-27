@@ -6,7 +6,7 @@ Local-first Rust engine that reads a Markdown/Obsidian vault and builds an evide
 
 Milestone 0 (Source Integrity) and the browser step are implemented through step E3: `nie-domain` (source integrity), `nie-ingest` (scan, identity matching, Markdown/Obsidian parser), `nie-storage` (SQLite, blob store, atomic scan commits), `nie-app` (composition root, settings, job controller, workspace), `nie-ollama` (finding Ollama and its models), `nie-server` (the local web server, its JSON API and guards, the bilingual English/Persian browser page, and the `nie` program) `nie-normalize` (Persian/Arabic search-key normalization as a derived view with an offset map back to exact source) and `nie-search` (lexical search over normalized tokens: ZWNJ-aware, Arabic/Persian variants unified, exact-fragment evidence, in the page and at `GET /api/search`).
 
-Not yet built: the human judgements that accept or reject a hypothesis, semantic retrieval, and Story tables. Several decisions (DEC-007, DEC-009 to DEC-017) are still proposed, awaiting the author's decision; see `docs/decisions/`.
+Story tables are built too (DEC-006, DEC-018 proposed): story identity, multi-role memberships, merge/split links and the recorded human judgement every story write requires, in the page and at `GET/POST /api/stories`. Not yet built: the human judgements that accept or reject a continuity hypothesis, candidate generation, and semantic retrieval. Several decisions (DEC-007, DEC-009 to DEC-018) are still proposed, awaiting the author's decision; see `docs/decisions/`.
 
 ## Requirements
 
