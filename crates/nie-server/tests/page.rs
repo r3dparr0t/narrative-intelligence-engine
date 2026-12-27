@@ -401,3 +401,51 @@ fn the_page_has_semantic_search_controls() {
         assert!(PAGE.contains(word), "no Persian mode name {word}");
     }
 }
+
+#[test]
+fn the_page_has_a_scan_preview_in_the_job_card() {
+    // DEC-026: a preview button beside the job buttons, a summary in
+    // words, and an expandable classified list; unreadable is named
+    // apart from absent. All bilingual, lockable while a job runs.
+    for id in [
+        "preview-button",
+        "preview-status",
+        "preview-details",
+        "preview-list",
+    ] {
+        assert!(
+            PAGE.contains(&format!("id=\"{id}\"")),
+            "the page has no #{id}"
+        );
+    }
+    assert!(
+        PAGE.contains("/api/scan/preview"),
+        "the page never calls the preview endpoint"
+    );
+    for key in [
+        "preview_button",
+        "preview_hint",
+        "preview_running",
+        "preview_summary",
+        "preview_items",
+        "preview_truncated",
+        "preview_kind_new",
+        "preview_kind_changed",
+        "preview_kind_reactivated",
+        "preview_kind_moved",
+        "preview_kind_unchanged",
+        "preview_kind_absent",
+        "preview_kind_unreadable",
+        "preview_moved_from",
+        "preview_size",
+        "preview_size_change",
+        "error_vault_missing",
+    ] {
+        assert!(PAGE.contains(&format!("\"{key}\"")), "no catalog key {key}");
+    }
+    assert!(PAGE.contains("پیش‌نمایش اسکن"), "no Persian preview button");
+    assert!(
+        PAGE.contains("خوانده‌نشده"),
+        "unreadable is not named in Persian"
+    );
+}

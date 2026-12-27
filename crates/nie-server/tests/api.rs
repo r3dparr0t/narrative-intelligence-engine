@@ -1597,3 +1597,105 @@ async fn semantic_search_index_and_status_endpoints() {
     assert_eq!(body["mode"], "lexical");
     assert_eq!(body["hits"][0]["semantic_score"], Value::Null);
 }
+
+// ---- scan preview (DEC-026) -----------------------------------------------------------
+
+#[tokio::test]
+async fn scan_preview_classifies_without_saving_and_the_job_then_matches() {
+    let fx = Fx::new();
+    // No vault chosen yet.
+    let (status, body) = fx.call("POST", "/api/scan/preview", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error_code(&body), "no_vault");
+
+    let vault = fx.base.join("vault-preview");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(vault.join("ثابت.md"), "# ثابت\n\nهمان متن.\n").unwrap();
+    fs::write(vault.join("تغییر.md"), "# تغییر\n\nمتن نخست.\n").unwrap();
+    fs::write(vault.join("حذف.md"), "# حذف\n\nمتن حذف.\n").unwrap();
+    fx.call(
+        "PUT",
+        "/api/vault",
+        Some(json!({"path": vault.to_str().unwrap()})),
+    )
+    .await;
+
+    // Before any ingest everything is new, and previewing saves nothing:
+    // a second preview says exactly the same.
+    for _ in 0..2 {
+        let (status, body) = fx.call("POST", "/api/scan/preview", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let preview = &body["preview"];
+        assert_eq!(preview["files_seen"], 3);
+        assert_eq!(preview["created"], 3);
+        assert_eq!(preview["unchanged"], 0);
+        assert_eq!(preview["items"].as_array().unwrap().len(), 3);
+        assert_eq!(preview["items"][0]["kind"], "new");
+        assert_eq!(preview["truncated"], 0);
+    }
+
+    fx.call("POST", "/api/job/start", None).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (_, state) = fx.call("GET", "/api/state", None).await;
+        if state["job"]["state"] == "idle" {
+            assert_eq!(state["job"]["last_outcome"]["report"]["created"], 3);
+            break;
+        }
+        assert!(Instant::now() < deadline, "the job did not finish");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    fs::write(vault.join("تازه.md"), "# تازه\n\nمتن تازه.\n").unwrap();
+    fs::write(vault.join("تغییر.md"), "# تغییر\n\nمتن دوم، با افزوده.\n").unwrap();
+    fs::remove_file(vault.join("حذف.md")).unwrap();
+
+    let (status, body) = fx.call("POST", "/api/scan/preview", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let preview = body["preview"].clone();
+    assert_eq!(preview["files_seen"], 3);
+    assert_eq!(preview["created"], 1);
+    assert_eq!(preview["changed"], 1);
+    assert_eq!(preview["unchanged"], 1);
+    assert_eq!(preview["absent"], 1);
+    assert_eq!(preview["unreadable"], 0);
+    let kinds: Vec<(&str, &str)> = preview["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                item["path"].as_str().unwrap(),
+                item["kind"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert!(kinds.contains(&("تازه.md", "new")), "{kinds:?}");
+    assert!(kinds.contains(&("تغییر.md", "changed")), "{kinds:?}");
+    assert!(kinds.contains(&("حذف.md", "absent")), "{kinds:?}");
+    assert!(kinds.contains(&("ثابت.md", "unchanged")), "{kinds:?}");
+
+    // The job that follows does what the preview said.
+    fx.call("POST", "/api/job/start", None).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (_, state) = fx.call("GET", "/api/state", None).await;
+        if state["job"]["state"] == "idle" {
+            let report = &state["job"]["last_outcome"]["report"];
+            assert_eq!(report["files_seen"], preview["files_seen"]);
+            assert_eq!(report["created"], preview["created"]);
+            assert_eq!(report["new_revisions"], preview["changed"]);
+            assert_eq!(report["tombstones"], preview["absent"]);
+            break;
+        }
+        assert!(Instant::now() < deadline, "the job did not finish");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // The folder disappears: a stable code, so the page can ask the
+    // moved-vault question.
+    fs::rename(&vault, fx.base.join("vault-preview-gone")).unwrap();
+    let (status, body) = fx.call("POST", "/api/scan/preview", None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(error_code(&body), "vault_missing");
+}

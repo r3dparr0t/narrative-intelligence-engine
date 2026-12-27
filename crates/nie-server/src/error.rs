@@ -64,6 +64,12 @@ impl From<WorkspaceError> for ApiError {
             WorkspaceError::App(ref app) if app.is_vault_overlap() => {
                 Self::new(StatusCode::BAD_REQUEST, "vault_overlaps_data", message)
             }
+            WorkspaceError::App(ref app) if app.is_vault_missing() => {
+                Self::new(StatusCode::CONFLICT, "vault_missing", message)
+            }
+            WorkspaceError::App(ref app) if app.is_vault_not_directory() => {
+                Self::new(StatusCode::BAD_REQUEST, "not_a_directory", message)
+            }
             WorkspaceError::App(AppError::Story(_)) => Self {
                 status: StatusCode::BAD_REQUEST,
                 code: "invalid",

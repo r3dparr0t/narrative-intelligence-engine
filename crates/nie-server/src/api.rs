@@ -10,8 +10,8 @@ use axum::{Json, Router};
 use std::collections::HashMap;
 
 use nie_app::{
-    IngestReport, JobOutcome, JobState, JobStatus, Language, Phase, SearchMode, SearchOutcome,
-    SemanticModelError, SemanticStatus, Settings, WorkspaceError, MIN_PORT,
+    IngestReport, JobOutcome, JobState, JobStatus, Language, Phase, ScanPreview, SearchMode,
+    SearchOutcome, SemanticModelError, SemanticStatus, Settings, WorkspaceError, MIN_PORT,
 };
 use nie_ollama::{candidate_addresses, discover, is_loopback, Discovery, OllamaError, OllamaModel};
 use serde_json::{json, Map, Value};
@@ -53,6 +53,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/job/pause", post(job_pause))
         .route("/api/job/resume", post(job_resume))
         .route("/api/job/stop", post(job_stop))
+        .route("/api/scan/preview", post(post_scan_preview))
         .route("/api/search", get(get_search))
         .route(
             "/api/search/index",
@@ -454,6 +455,50 @@ async fn job_resume(State(app): State<AppState>) -> Result<Json<Value>, ApiError
 async fn job_stop(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
     app.workspace().stop()?;
     Ok(job_response(&app))
+}
+
+fn preview_json(preview: &ScanPreview) -> Value {
+    json!({
+        "files_seen": preview.files_seen,
+        "created": preview.created,
+        "changed": preview.changed,
+        "reactivated": preview.reactivated,
+        "moved": preview.moved,
+        "unchanged": preview.unchanged,
+        "absent": preview.absent,
+        "unreadable": preview.unreadable,
+        "hypotheses": preview.hypotheses,
+        "items": preview.items.iter().map(|item| json!({
+            "kind": item.kind.as_str(),
+            "path": item.path,
+            "old_path": item.old_path,
+            "size_bytes": item.size_bytes,
+            "previous_size_bytes": item.previous_size_bytes,
+        })).collect::<Vec<_>>(),
+        "truncated": preview.truncated,
+        "issues": preview.issues,
+    })
+}
+
+/// `POST /api/scan/preview` — what an ingest would do, without doing
+/// it (DEC-026): the same scan and identity matching, classified per
+/// path, writing nothing. Refused while a job runs (`locked`), with
+/// no vault chosen (`no_vault`), and when the vault folder has
+/// disappeared (`vault_missing`, so the page can ask the
+/// moved-vault question). Runs on a blocking thread: scanning a
+/// large vault reads every file.
+async fn post_scan_preview(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let workspace = app.workspace().clone();
+    let preview = tokio::task::spawn_blocking(move || workspace.preview_scan())
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "the scan preview failed",
+            )
+        })??;
+    Ok(Json(json!({ "preview": preview_json(&preview) })))
 }
 
 // ---- handlers: search ------------------------------------------------------------------

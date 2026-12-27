@@ -1,12 +1,15 @@
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nie_domain::{DecodedSource, ParsedDocument, RevisionStatus, SourceRootId};
+use nie_domain::{
+    DecodedSource, DocumentId, ParsedDocument, RevisionId, RevisionStatus, SourceRootId,
+};
 use nie_ingest::{
     match_identity, parse, scan_with, Control, FileContent, Flow, IdentityConfig, IdentityError,
     KnownDocument, KnownRevision, NoControl, ParseError, ParserConfig, Phase, PreviousState,
-    ScanConfig, ScanError, ScanIssue, ScanOutcome,
+    ScanConfig, ScanError, ScanIssue, ScanOutcome, UnobservedScope,
 };
 use nie_storage::{
     NewDocumentRecord, ObservationRecord, ParseRecord, Reactivation, RenameRecord, RevisionPayload,
@@ -90,6 +93,107 @@ pub struct IngestReport {
     pub issues: Vec<String>,
 }
 
+/// How many classified items a scan preview lists. The counts are
+/// always complete; only the list is capped, and the cap is reported
+/// (DEC-026). Unchanged files sort last, so the cap hides them first.
+pub const PREVIEW_ITEM_CAP: usize = 500;
+
+/// What a scan preview says one path would become on ingest (DEC-026).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewKind {
+    /// A document seen for the first time.
+    New,
+    /// A known document with new bytes: a new revision.
+    Changed,
+    /// A known document whose bytes returned to an earlier revision.
+    Reactivated,
+    /// A unique-hash rename: the same document at a new path.
+    Moved,
+    /// Present with the same bytes as its active revision.
+    Unchanged,
+    /// Observed absent: the document would be tombstoned.
+    Absent,
+    /// The scan could not observe this path (DEC-008). It is **not**
+    /// absent: nothing there would be tombstoned or renamed.
+    Unreadable,
+}
+
+impl PreviewKind {
+    /// The stable name the API and page use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PreviewKind::New => "new",
+            PreviewKind::Changed => "changed",
+            PreviewKind::Reactivated => "reactivated",
+            PreviewKind::Moved => "moved",
+            PreviewKind::Unchanged => "unchanged",
+            PreviewKind::Absent => "absent",
+            PreviewKind::Unreadable => "unreadable",
+        }
+    }
+
+    /// Listing order: what would change first, unchanged last, so the
+    /// item cap hides unchanged files before anything else.
+    fn rank(self) -> u8 {
+        match self {
+            PreviewKind::New => 0,
+            PreviewKind::Changed => 1,
+            PreviewKind::Reactivated => 2,
+            PreviewKind::Moved => 3,
+            PreviewKind::Absent => 4,
+            PreviewKind::Unreadable => 5,
+            PreviewKind::Unchanged => 6,
+        }
+    }
+}
+
+/// One classified path in a scan preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewItem {
+    /// What ingest would do with it.
+    pub kind: PreviewKind,
+    /// Its vault-relative path (for a move: the new path).
+    pub path: String,
+    /// For a move, where the document lives now.
+    pub old_path: Option<String>,
+    /// Size of the bytes the scan saw (0 when nothing was seen).
+    pub size_bytes: u64,
+    /// Size of the known active revision, when there is one.
+    pub previous_size_bytes: Option<u64>,
+}
+
+/// What an ingest of this vault would do, computed without writing
+/// anything (DEC-026). The counts are the ingest report's counts for
+/// the same vault state; the item list is capped at
+/// [`PREVIEW_ITEM_CAP`] with the remainder in `truncated`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ScanPreview {
+    /// Files the scan saw.
+    pub files_seen: usize,
+    /// Documents that would be created.
+    pub created: usize,
+    /// Known documents that would get a new revision.
+    pub changed: usize,
+    /// Known documents whose bytes returned to an earlier revision.
+    pub reactivated: usize,
+    /// Unique-hash renames that would be recorded.
+    pub moved: usize,
+    /// Files present with unchanged bytes.
+    pub unchanged: usize,
+    /// Documents observed absent, which would be tombstoned.
+    pub absent: usize,
+    /// Scopes the scan could not observe (DEC-008): not absent.
+    pub unreadable: usize,
+    /// Continuity hypotheses that would be proposed.
+    pub hypotheses: usize,
+    /// Classified paths, changes first, capped.
+    pub items: Vec<PreviewItem>,
+    /// Items the cap left out.
+    pub truncated: usize,
+    /// Scan issues, as text, exactly as ingest would report them.
+    pub issues: Vec<String>,
+}
+
 /// Why an application operation failed.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -144,6 +248,17 @@ impl AppError {
     /// The refusal was because the folder overlaps NIE's own data directory (contract R2).
     pub fn is_vault_overlap(&self) -> bool {
         matches!(self, AppError::Store(StoreError::VaultOverlap { .. }))
+    }
+
+    /// The vault's folder is not where it was: it may have been moved
+    /// (PRODUCT_REQUIREMENTS §3 item E).
+    pub fn is_vault_missing(&self) -> bool {
+        matches!(self, AppError::Scan(ScanError::RootMissing(_)))
+    }
+
+    /// The vault's folder path now names something that is not a folder.
+    pub fn is_vault_not_directory(&self) -> bool {
+        matches!(self, AppError::Scan(ScanError::RootNotDirectory(_)))
     }
 }
 
@@ -234,6 +349,16 @@ impl Prepared {
             Prepared::Unparsed(payload) | Prepared::Oversized(payload) => (payload, None),
         }
     }
+}
+
+/// A scanned vault matched against the stored state, not yet
+/// committed: what ingest commits and what the preview classifies.
+struct Plan {
+    started_at: i64,
+    previous: PreviousState,
+    sizes: HashMap<RevisionId, u64>,
+    unobserved: Vec<UnobservedScope>,
+    outcome: ScanOutcome,
 }
 
 impl App {
@@ -327,7 +452,14 @@ impl App {
         Ok(self.store.roots()?)
     }
 
-    fn previous_state(&self, id: SourceRootId) -> Result<PreviousState, AppError> {
+    /// The stored state identity matching reads, plus every known
+    /// revision's byte length (the preview shows size changes; ingest
+    /// itself does not need them).
+    fn previous_state(
+        &self,
+        id: SourceRootId,
+    ) -> Result<(PreviousState, HashMap<RevisionId, u64>), AppError> {
+        let mut sizes = HashMap::new();
         let documents = self
             .store
             .documents(id)?
@@ -340,16 +472,217 @@ impl App {
                 revisions: d
                     .revisions
                     .into_iter()
-                    .map(|r| KnownRevision {
-                        revision_id: r.revision_id,
-                        content_hash: r.content_hash,
+                    .map(|r| {
+                        sizes.insert(r.revision_id, r.byte_length);
+                        KnownRevision {
+                            revision_id: r.revision_id,
+                            content_hash: r.content_hash,
+                        }
                     })
                     .collect(),
             })
             .collect();
-        Ok(PreviousState {
-            source_root_id: id,
-            documents,
+        Ok((
+            PreviousState {
+                source_root_id: id,
+                documents,
+            },
+            sizes,
+        ))
+    }
+
+    /// Scan a vault and match identities against the stored state:
+    /// the shared planning half of ingest and of the scan preview
+    /// (DEC-026). It writes nothing; ingest goes on to parse and
+    /// commit the outcome, the preview only classifies it. One code
+    /// path, so the preview cannot drift from what ingest would do.
+    fn plan(&mut self, id: SourceRootId, control: &dyn Control) -> Result<Plan, AppError> {
+        let root = self
+            .store
+            .roots()?
+            .into_iter()
+            .find(|r| r.source_root_id == id)
+            .ok_or(AppError::UnknownVault(id))?;
+        let started_at = self.clock.now_ms();
+
+        let mut scan_config = ScanConfig::new(PathBuf::from(&root.display_path), id);
+        scan_config.include_extensions = self.config.scan.include_extensions.clone();
+        scan_config.max_file_size = self.config.scan.max_file_size;
+        scan_config.ignore = self.config.scan.ignore.clone();
+        let scanned = match scan_with(&scan_config, control) {
+            Ok(scanned) => scanned,
+            Err(ScanError::Stopped) => return Err(AppError::Stopped),
+            Err(other) => return Err(other.into()),
+        };
+        let unobserved = scanned.coverage.unobserved().to_vec();
+
+        control.progress(Phase::Matching, 0, None);
+        let (previous, sizes) = self.previous_state(id)?;
+        let outcome = match_identity(
+            &previous,
+            scanned,
+            &IdentityConfig::default(),
+            self.ids.as_generator(),
+        )?;
+        Ok(Plan {
+            started_at,
+            previous,
+            sizes,
+            unobserved,
+            outcome,
+        })
+    }
+
+    /// What an ingest of this vault would do, without doing it
+    /// (PRODUCT_REQUIREMENTS §3 item 3, DEC-026): the same scan and
+    /// identity matching as [`App::ingest`], classified per path —
+    /// new, changed, reactivated, moved, unchanged, absent, and
+    /// unreadable kept distinct from absent (DEC-008). It writes
+    /// nothing: no scan row, no hypotheses, no candidates, no index.
+    /// The classification is a snapshot; if the vault changes before
+    /// the author starts the ingest, the ingest sees the newer state.
+    pub fn preview_scan(&mut self, id: SourceRootId) -> Result<ScanPreview, AppError> {
+        let plan = self.plan(id, &NoControl)?;
+        let Plan {
+            previous,
+            sizes,
+            unobserved,
+            outcome,
+            ..
+        } = plan;
+        let ScanOutcome {
+            created,
+            new_revisions,
+            reactivated_revisions,
+            renames,
+            tombstones,
+            observations,
+            continuity_hypotheses,
+            issues,
+        } = outcome;
+
+        // The same candidate generation ingest runs (DEC-020), read
+        // only, so the hypothesis count is the one ingest would
+        // report for this state.
+        let candidates = crate::candidates::move_and_edit_hypotheses(
+            self,
+            id,
+            &created,
+            &tombstones,
+            &continuity_hypotheses,
+        )?;
+
+        let known: HashMap<DocumentId, &KnownDocument> = previous
+            .documents
+            .iter()
+            .map(|d| (d.document_id, d))
+            .collect();
+        let active_size = |document: DocumentId| {
+            known
+                .get(&document)
+                .and_then(|d| sizes.get(&d.active_revision).copied())
+        };
+        let known_path = |document: DocumentId| {
+            known
+                .get(&document)
+                .map(|d| d.path.as_str().to_string())
+                .unwrap_or_default()
+        };
+
+        let mut items: Vec<PreviewItem> = Vec::new();
+        let mut accounted: HashSet<DocumentId> = HashSet::new();
+        for new in &created {
+            accounted.insert(new.document_id);
+            items.push(PreviewItem {
+                kind: PreviewKind::New,
+                path: new.path.as_str().to_string(),
+                old_path: None,
+                size_bytes: new.content.raw_len(),
+                previous_size_bytes: None,
+            });
+        }
+        for new in &new_revisions {
+            accounted.insert(new.document_id);
+            items.push(PreviewItem {
+                kind: PreviewKind::Changed,
+                path: known_path(new.document_id),
+                old_path: None,
+                size_bytes: new.content.raw_len(),
+                previous_size_bytes: active_size(new.document_id),
+            });
+        }
+        for reactivated in &reactivated_revisions {
+            accounted.insert(reactivated.document_id);
+            items.push(PreviewItem {
+                kind: PreviewKind::Reactivated,
+                path: known_path(reactivated.document_id),
+                old_path: None,
+                size_bytes: sizes.get(&reactivated.revision_id).copied().unwrap_or(0),
+                previous_size_bytes: active_size(reactivated.document_id),
+            });
+        }
+        for rename in &renames {
+            accounted.insert(rename.document_id);
+            items.push(PreviewItem {
+                kind: PreviewKind::Moved,
+                path: rename.new_path.as_str().to_string(),
+                old_path: Some(rename.old_path.as_str().to_string()),
+                size_bytes: active_size(rename.document_id).unwrap_or(0),
+                previous_size_bytes: active_size(rename.document_id),
+            });
+        }
+        for tombstone in &tombstones {
+            items.push(PreviewItem {
+                kind: PreviewKind::Absent,
+                path: tombstone.last_path.as_str().to_string(),
+                old_path: None,
+                size_bytes: 0,
+                previous_size_bytes: active_size(tombstone.document_id),
+            });
+        }
+        for scope in &unobserved {
+            items.push(PreviewItem {
+                kind: PreviewKind::Unreadable,
+                path: scope.path.as_str().to_string(),
+                old_path: None,
+                size_bytes: 0,
+                previous_size_bytes: None,
+            });
+        }
+        // Every other observation is a file present with its active
+        // revision's bytes: unchanged.
+        let mut unchanged = 0;
+        for observation in &observations {
+            if accounted.contains(&observation.document_id) {
+                continue;
+            }
+            unchanged += 1;
+            items.push(PreviewItem {
+                kind: PreviewKind::Unchanged,
+                path: observation.observed_path.as_str().to_string(),
+                old_path: None,
+                size_bytes: sizes.get(&observation.revision_id).copied().unwrap_or(0),
+                previous_size_bytes: active_size(observation.document_id),
+            });
+        }
+
+        items.sort_by(|a, b| (a.kind.rank(), &a.path).cmp(&(b.kind.rank(), &b.path)));
+        let truncated = items.len().saturating_sub(PREVIEW_ITEM_CAP);
+        items.truncate(PREVIEW_ITEM_CAP);
+
+        Ok(ScanPreview {
+            files_seen: observations.len(),
+            created: created.len(),
+            changed: new_revisions.len(),
+            reactivated: reactivated_revisions.len(),
+            moved: renames.len(),
+            unchanged,
+            absent: tombstones.len(),
+            unreadable: unobserved.len(),
+            hypotheses: continuity_hypotheses.len() + candidates.len(),
+            items,
+            truncated,
+            issues: issues.iter().map(describe).collect(),
         })
     }
 
@@ -371,33 +704,10 @@ impl App {
         id: SourceRootId,
         control: &dyn Control,
     ) -> Result<IngestReport, AppError> {
-        let root = self
-            .store
-            .roots()?
-            .into_iter()
-            .find(|r| r.source_root_id == id)
-            .ok_or(AppError::UnknownVault(id))?;
-        let started_at = self.clock.now_ms();
-
-        let mut scan_config = ScanConfig::new(PathBuf::from(&root.display_path), id);
-        scan_config.include_extensions = self.config.scan.include_extensions.clone();
-        scan_config.max_file_size = self.config.scan.max_file_size;
-        scan_config.ignore = self.config.scan.ignore.clone();
-        let scanned = match scan_with(&scan_config, control) {
-            Ok(scanned) => scanned,
-            Err(ScanError::Stopped) => return Err(AppError::Stopped),
-            Err(other) => return Err(other.into()),
-        };
-        let unobserved_scopes = scanned.coverage.unobserved().len();
-
-        control.progress(Phase::Matching, 0, None);
-        let previous = self.previous_state(id)?;
-        let outcome = match_identity(
-            &previous,
-            scanned,
-            &IdentityConfig::default(),
-            self.ids.as_generator(),
-        )?;
+        let plan = self.plan(id, control)?;
+        let started_at = plan.started_at;
+        let unobserved_scopes = plan.unobserved.len();
+        let outcome = plan.outcome;
 
         let ScanOutcome {
             created,

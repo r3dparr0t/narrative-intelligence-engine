@@ -23,7 +23,10 @@ mod settings;
 mod story;
 mod workspace;
 
-pub use app::{App, AppConfig, AppError, IngestReport, ScanSettings};
+pub use app::{
+    App, AppConfig, AppError, IngestReport, PreviewItem, PreviewKind, ScanPreview, ScanSettings,
+    PREVIEW_ITEM_CAP,
+};
 pub use clock::{Clock, SystemClock};
 pub use entities::{ExtractionModelError, ExtractionReport};
 pub use ids::{AppIds, RandomIds};

@@ -7,7 +7,7 @@ use nie_domain::SourceRootId;
 use nie_search::{InvertedIndex, SearchResults};
 use nie_storage::StoredRoot;
 
-use crate::app::{App, AppConfig, AppError};
+use crate::app::{App, AppConfig, AppError, ScanPreview};
 use crate::jobs::{JobController, JobError, JobStatus};
 use crate::search::{annotate, build_index, current_key, run, story_scope, IndexKey, StoryScope};
 use crate::semantic::{
@@ -300,6 +300,30 @@ impl Workspace {
     /// The job's state, progress and last outcome.
     pub fn status(&self) -> JobStatus {
         self.jobs.status()
+    }
+
+    /// What an ingest of the active vault would do, without doing it
+    /// (DEC-026): the same scan and identity matching, classified
+    /// per path, writing nothing. Refused while a job runs — the
+    /// classification would describe a state the job is replacing,
+    /// and the author would judge a stale picture. It works on its
+    /// own store connection, so state polling stays responsive
+    /// while a large vault is scanned; it blocks no reads.
+    pub fn preview_scan(&self) -> Result<ScanPreview, WorkspaceError> {
+        let vault = {
+            let state = self.lock();
+            if self.jobs.is_busy() {
+                return Err(WorkspaceError::Locked {
+                    what: "scan preview",
+                });
+            }
+            state
+                .settings
+                .active_vault
+                .ok_or(WorkspaceError::NoActiveVault)?
+        };
+        let mut app = App::open(self.config.clone())?;
+        Ok(app.preview_scan(vault)?)
     }
 
     /// Search the active vault's ingested documents (DEC-017).

@@ -281,6 +281,32 @@ fn a_moved_vault_report_is_locked_too() {
     assert!(matches!(fx.ws.vault_moved(&fx.base), Err(WorkspaceError::Locked { .. })));
 }
 
+#[test]
+fn scan_preview_is_refused_while_a_job_runs() {
+    // DEC-026: the preview classifies the state a running job is
+    // replacing, so it is refused rather than stale. With no vault
+    // chosen it says so; once the job ends it answers.
+    let empty = Fx::new();
+    assert!(matches!(
+        empty.ws.preview_scan(),
+        Err(WorkspaceError::NoActiveVault)
+    ));
+
+    let fx = Fx::new();
+    let a = fx.vault("vault-a", 2);
+    fx.ws.switch_vault(&a).unwrap();
+    let _handle = fx.ws.jobs().begin(fx.active()).unwrap();
+    match fx.ws.preview_scan() {
+        Err(error @ WorkspaceError::Locked { .. }) => {
+            assert!(error.to_string().contains("scan preview"), "{error}");
+        }
+        other => panic!("expected the preview to be locked, got {other:?}"),
+    }
+    fx.ws.jobs().finish(JobOutcome::Stopped);
+    let preview = fx.ws.preview_scan().unwrap();
+    assert_eq!((preview.files_seen, preview.created), (2, 2));
+}
+
 // ---- running jobs ---------------------------------------------------------------------
 
 #[test]

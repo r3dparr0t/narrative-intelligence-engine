@@ -88,7 +88,15 @@
       <button id="pause-button" type="button" data-i18n="pause">Pause</button>
       <button id="resume-button" type="button" data-i18n="resume">Resume</button>
       <button id="stop-button" type="button" data-i18n="stop">Stop</button>
+      <button id="preview-button" type="button" data-i18n="preview_button">Preview scan</button>
     </div>
+    <p class="muted" data-i18n="preview_hint"></p>
+    <p id="preview-status" class="muted" aria-live="polite"></p>
+    <details id="preview-details" hidden>
+      <summary data-i18n="preview_items">Files</summary>
+      <ul id="preview-list"></ul>
+      <ul id="preview-issues"></ul>
+    </details>
   </section>
 
   <section id="search-card">
@@ -270,6 +278,23 @@ const CATALOGS = {
     "outcome_stopped": "Stopped; nothing was changed.",
     "outcome_failed": "Failed: {message}",
     "stop_too_late": "Finished; the stop arrived after saving had begun, so the save completed.",
+    "preview_button": "Preview scan",
+    "preview_hint": "See what a scan would find before you start. Nothing is saved.",
+    "preview_running": "Previewing…",
+    "preview_summary": "If you start now: {files_seen} files seen; {created} new, {changed} changed, {reactivated} back to an earlier version, {moved} moved, {unchanged} unchanged, {absent} absent (would count as removed) and {unreadable} unreadable (never counts as removed). {hypotheses} hypotheses would be proposed. Nothing has been saved yet.",
+    "preview_items": "Files",
+    "preview_truncated": "And {count} more that the list leaves out.",
+    "preview_kind_new": "new",
+    "preview_kind_changed": "changed",
+    "preview_kind_reactivated": "back to an earlier version",
+    "preview_kind_moved": "moved",
+    "preview_kind_unchanged": "unchanged",
+    "preview_kind_absent": "absent",
+    "preview_kind_unreadable": "unreadable",
+    "preview_moved_from": "from {old}",
+    "preview_size": "{size} bytes",
+    "preview_size_change": "from {previous} to {size} bytes",
+    "error_vault_missing": "The vault folder is not where it was. It may have been moved.",
     "locked_reason": "A job is running, so the model, the folder, the language and the port are locked. Stop the job first.",
     "language": "Language",
     "language_automatic": "Automatic (browser language)",
@@ -481,6 +506,23 @@ const CATALOGS = {
     "outcome_stopped": "متوقف شد؛ چیزی تغییر نکرد.",
     "outcome_failed": "ناموفق بود: {message}",
     "stop_too_late": "تمام شد؛ درخواست توقف بعد از آغاز ذخیره‌سازی رسید، پس ذخیره‌سازی کامل شد.",
+    "preview_button": "پیش‌نمایش اسکن",
+    "preview_hint": "پیش از شروع ببینید اسکن چه می‌بیند؛ هیچ چیزی ذخیره نمی‌شود.",
+    "preview_running": "در حال پیش‌نمایش…",
+    "preview_summary": "اگر الان شروع کنید: {files_seen} فایل دیده می‌شود؛ {created} تازه، {changed} تغییرکرده، {reactivated} بازگشته به نسخهٔ پیشین، {moved} جابه‌جاشده، {unchanged} بی‌تغییر، {absent} غایب (حذف‌شده شمرده می‌شود) و {unreadable} خوانده‌نشده (هرگز حذف شمرده نمی‌شود). {hypotheses} فرضیه هم پیشنهاد می‌شود. هنوز هیچ چیزی ذخیره نشده است.",
+    "preview_items": "فهرست فایل‌ها",
+    "preview_truncated": "و {count} مورد دیگر که در فهرست نیامده است.",
+    "preview_kind_new": "تازه",
+    "preview_kind_changed": "تغییرکرده",
+    "preview_kind_reactivated": "بازگشته به نسخهٔ پیشین",
+    "preview_kind_moved": "جابه‌جاشده",
+    "preview_kind_unchanged": "بی‌تغییر",
+    "preview_kind_absent": "غایب",
+    "preview_kind_unreadable": "خوانده‌نشده",
+    "preview_moved_from": "از {old}",
+    "preview_size": "{size} بایت",
+    "preview_size_change": "از {previous} به {size} بایت",
+    "error_vault_missing": "پوشهٔ گنجینه سر جایش نیست؛ شاید جابه‌جا شده باشد.",
     "locked_reason": "کاری در حال اجراست، پس مدل، پوشه، زبان و درگاه قفل‌اند. اول کار را متوقف کنید.",
     "language": "زبان",
     "language_automatic": "خودکار (زبان مرورگر)",
@@ -677,6 +719,8 @@ let relationsAnswer = null;   // last /api/relation-candidates answer (the pendi
 let acceptedEntitiesAnswer = null;  // last /api/entities answer
 let motifsAnswer = null;      // last /api/motif-candidates answer (the pending queue)
 let acceptedMotifsAnswer = null;  // last /api/motifs answer
+let previewAnswer = null;   // last /api/scan/preview answer, kept across language switches
+let previewing = false;     // a scan preview request is in flight
 let extracting = false;       // an extraction request is in flight
 let entitiesStatusText = null;  // extraction outcome, kept across re-renders
 
@@ -740,6 +784,7 @@ function applyLanguage(next) {
   document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = t(el.dataset.i18nTitle); });
   document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
   render();
+  renderPreview();
   renderSearch();
   renderSemanticStatus();
   renderStories();
@@ -795,6 +840,7 @@ function render() {
   $("pause-button").disabled = job.state !== "running";
   $("resume-button").disabled = job.state !== "paused";
   $("stop-button").disabled = !["running", "pausing", "paused"].includes(job.state);
+  $("preview-button").disabled = locked || previewing || !state.vault;
 
   // Settings values and locking (UI-10, UI-14): the server refuses too; this is the courtesy.
   setValueIfIdle("language-select", settings.language || "auto");
@@ -865,6 +911,63 @@ function renderOllama() {
     attempts.appendChild(li);
   }
 }
+// Scan preview (DEC-026): what an ingest would do, classified per
+// path, nothing saved. Unreadable is shown apart from absent: it
+// never counts as removed (DEC-008).
+function renderPreview() {
+  const status = $("preview-status");
+  const details = $("preview-details");
+  if (previewing) {
+    status.textContent = t("preview_running");
+    return;
+  }
+  if (!previewAnswer) {
+    status.textContent = "";
+    details.hidden = true;
+    return;
+  }
+  const preview = previewAnswer;
+  status.textContent = t("preview_summary", Object.fromEntries(
+    Object.entries(preview).map(([k, v]) => [k, typeof v === "number" ? num(v) : v])));
+  const list = $("preview-list");
+  list.innerHTML = "";
+  for (const item of preview.items) {
+    const li = document.createElement("li");
+    const kind = document.createElement("span");
+    kind.textContent = t("preview_kind_" + item.kind) + ": ";
+    const path = document.createElement("span");
+    path.className = "ltr";
+    path.dir = "ltr";
+    path.textContent = item.path;
+    li.append(kind, path);
+    const notes = [];
+    if (item.old_path) notes.push(t("preview_moved_from", { old: item.old_path }));
+    if (item.previous_size_bytes !== null && item.previous_size_bytes !== item.size_bytes) {
+      notes.push(t("preview_size_change",
+        { previous: num(item.previous_size_bytes), size: num(item.size_bytes) }));
+    } else if (item.size_bytes > 0) {
+      notes.push(t("preview_size", { size: num(item.size_bytes) }));
+    }
+    if (notes.length) li.append(" (" + notes.join(lang === "fa" ? "؛ " : ", ") + ")");
+    list.appendChild(li);
+  }
+  if (preview.truncated > 0) {
+    const li = document.createElement("li");
+    li.className = "muted";
+    li.textContent = t("preview_truncated", { count: num(preview.truncated) });
+    list.appendChild(li);
+  }
+  const issues = $("preview-issues");
+  issues.innerHTML = "";
+  for (const issue of preview.issues) {
+    const li = document.createElement("li");
+    li.className = "muted ltr";
+    li.dir = "ltr";
+    li.textContent = issue;
+    issues.appendChild(li);
+  }
+  details.hidden = preview.items.length === 0 && preview.issues.length === 0;
+}
 // ---- loading and polling ------------------------------------------------------
 async function loadState() {
   const wasActive = jobActive();
@@ -924,6 +1027,23 @@ $("start-button").addEventListener("click", jobButton("/api/job/start"));
 $("pause-button").addEventListener("click", jobButton("/api/job/pause"));
 $("resume-button").addEventListener("click", jobButton("/api/job/resume"));
 $("stop-button").addEventListener("click", jobButton("/api/job/stop"));
+$("preview-button").addEventListener("click", () => act(async () => {
+  previewing = true;
+  renderPreview();
+  render();
+  try {
+    const answer = await api("POST", "/api/scan/preview");
+    previewAnswer = answer.preview;
+    vaultMissing = false;
+  } catch (error) {
+    if (error.code === "vault_missing") vaultMissing = true;
+    throw error;
+  } finally {
+    previewing = false;
+    renderPreview();
+    render();
+  }
+}));
 
 $("gear-button").addEventListener("click", () => {
   const panel = $("settings-panel");
