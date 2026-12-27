@@ -527,6 +527,100 @@ impl Store {
         Ok(())
     }
 
+    /// Remove a membership (DEC-028): superseded by the judgement with no
+    /// replacement. The row stays queryable as history; nothing is deleted.
+    pub fn remove_membership(
+        &mut self,
+        membership: MembershipId,
+        judgement: &StoryJudgement,
+    ) -> Result<(), StoreError> {
+        let tx = self.connection.transaction()?;
+        let state: Option<Option<String>> = tx
+            .query_row(
+                "SELECT superseded_by_judgement FROM story_membership
+                 WHERE membership_id = ?1",
+                [membership_text(membership)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match state {
+            None => return Err(StoreError::UnknownMembership(membership)),
+            Some(Some(_)) => return Err(invalid("this membership is already superseded")),
+            Some(None) => {}
+        }
+        insert_judgement(&tx, judgement)?;
+        tx.execute(
+            "UPDATE story_membership SET superseded_by_judgement = ?2
+             WHERE membership_id = ?1",
+            params![membership_text(membership), judgement_text(judgement.id()),],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Change a membership's role (DEC-028): the replacement carries the
+    /// new role on the same story and target, the original is superseded
+    /// pointing at it. The same role is refused, not recorded twice.
+    pub fn change_membership_role(
+        &mut self,
+        original: MembershipId,
+        replacement: &StoryMembership,
+        judgement: &StoryJudgement,
+    ) -> Result<(), StoreError> {
+        let tx = self.connection.transaction()?;
+        // (story, document, block, role, superseded_by_judgement)
+        #[allow(clippy::type_complexity)]
+        let state: Option<(String, Option<String>, Option<i64>, String, Option<String>)> = tx
+            .query_row(
+                "SELECT story_id, document_id, block_id, role, superseded_by_judgement
+                 FROM story_membership WHERE membership_id = ?1",
+                [membership_text(original)],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((story, document, block, role, superseded)) = state else {
+            return Err(StoreError::UnknownMembership(original));
+        };
+        if superseded.is_some() {
+            return Err(invalid("this membership is already superseded"));
+        }
+        if role == replacement.role().as_str() {
+            return Err(invalid("the membership already has this role"));
+        }
+        let (replacement_document, replacement_block) = match replacement.target() {
+            MembershipTarget::Document(document) => (Some(document.as_uuid().to_string()), None),
+            MembershipTarget::Block(block) => (None, Some(block.as_stored())),
+        };
+        if story != story_text(replacement.story_id())
+            || document != replacement_document
+            || block != replacement_block
+        {
+            return Err(invalid("a role change keeps the same story and target"));
+        }
+        insert_judgement(&tx, judgement)?;
+        insert_membership(&tx, replacement)?;
+        tx.execute(
+            "UPDATE story_membership
+             SET superseded_by = ?2, superseded_by_judgement = ?3
+             WHERE membership_id = ?1",
+            params![
+                membership_text(original),
+                membership_text(replacement.id()),
+                judgement_text(judgement.id()),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     // ---- reading ----------------------------------------------------------------------
 
     /// Every story, in creation order.

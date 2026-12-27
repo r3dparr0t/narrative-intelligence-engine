@@ -114,7 +114,7 @@ fn a_v2_database_upgrades_in_place_and_judgements_work() {
     // Reopening migrates to v3 without losing the hypothesis.
     let mut store = Store::open(&data, &[]).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 7);
+    assert_eq!(SCHEMA_VERSION, 8);
     let pending = store
         .hypothesis_records(Some(root), Some(ReviewState::Unreviewed))
         .unwrap();

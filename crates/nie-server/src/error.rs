@@ -91,9 +91,12 @@ impl From<WorkspaceError> for ApiError {
             WorkspaceError::App(AppError::Store(StoreError::UnknownBlock(_))) => {
                 Self::new(StatusCode::NOT_FOUND, "unknown_block", message)
             }
-            WorkspaceError::App(AppError::Store(
-                StoreError::UnknownMembership(_) | StoreError::UnknownStoryLink(_),
-            )) => Self::new(StatusCode::NOT_FOUND, "not_found", message),
+            WorkspaceError::App(AppError::Store(StoreError::UnknownMembership(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_membership", message)
+            }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownStoryLink(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_story_link", message)
+            }
             WorkspaceError::App(AppError::Store(StoreError::InvalidStoryOperation(_))) => {
                 Self::new(StatusCode::CONFLICT, "story_conflict", message)
             }

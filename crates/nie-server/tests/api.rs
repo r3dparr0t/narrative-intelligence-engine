@@ -1822,3 +1822,245 @@ async fn search_filters_by_accepted_entity_and_motif() {
     );
     assert_eq!(body["error"]["field"], "entity");
 }
+
+// ---- story merge/split UI API (DEC-028) ------------------------------------------------
+
+#[tokio::test]
+async fn stories_merge_unmerge_split_and_membership_edits_by_judgement() {
+    let fx = Fx::new();
+    let vault = fx.base.join("vault-merge");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(vault.join("a.md"), "# کاتب\nمتن سایه\n").unwrap();
+    fs::write(vault.join("b.md"), "# قاب\nمتن سایه\n").unwrap();
+    fs::write(vault.join("c.md"), "# سوم\nمتن سایه\n").unwrap();
+    fx.call(
+        "PUT",
+        "/api/vault",
+        Some(json!({"path": vault.to_str().unwrap()})),
+    )
+    .await;
+    fx.call("POST", "/api/job/start", None).await;
+    assert!(fx.ws.jobs().wait_idle(Duration::from_secs(30)));
+
+    // The document picker lists live documents with paths.
+    let (status, body) = fx.call("GET", "/api/documents", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let documents = body["documents"].as_array().unwrap();
+    assert_eq!(documents.len(), 3);
+    assert_eq!(body["truncated"], false);
+    let doc = |path: &str| {
+        documents.iter().find(|d| d["path"] == path).unwrap()["document_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    let make_story = |label: &'static str| {
+        let fx = &fx;
+        async move {
+            let (status, body) = fx
+                .call(
+                    "POST",
+                    "/api/stories",
+                    Some(json!({"label": label, "decided_by": "منوچهر"})),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["story"]["id"].as_str().unwrap().to_string()
+        }
+    };
+    let first = make_story("کاتب").await;
+    let second = make_story("قاب").await;
+    let add = |story: String, document: String, role: &'static str| {
+        let fx = &fx;
+        async move {
+            let (status, body) = fx
+                .call(
+                    "POST",
+                    &format!("/api/stories/{story}/memberships"),
+                    Some(json!({"document_id": document, "role": role, "decided_by": "منوچهر"})),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["membership"]["id"].as_str().unwrap().to_string()
+        }
+    };
+    let member_a = add(first.clone(), doc("a.md"), "primary").await;
+    let member_c = add(first.clone(), doc("c.md"), "parallel").await;
+    add(second.clone(), doc("b.md"), "frame").await;
+
+    // Anonymous judgement is refused; a named merge links the stories.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{first}/merge"),
+            Some(json!({"other_story_id": second, "decided_by": "  "})),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{first}/merge"),
+            Some(
+                json!({"other_story_id": second, "decided_by": "منوچهر", "reason": "یک روایت است"}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let link_id = body["link"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["link"]["kind"], "merge");
+
+    // Merged filter covers both stories' members (DEC-021 transitivity).
+    let query = percent_encode("سایه");
+    let (status, body) = fx
+        .call("GET", &format!("/api/search?q={query}&story={first}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hits"].as_array().unwrap().len(), 3, "{body}");
+
+    // Detail shows members with paths, the merge link and judgement history.
+    let (status, body) = fx.call("GET", &format!("/api/stories/{first}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let detail = &body["story"];
+    assert_eq!(detail["memberships"].as_array().unwrap().len(), 2);
+    assert_eq!(detail["memberships"][0]["document_path"], "a.md");
+    assert_eq!(detail["links"][0]["other_label"], "قاب");
+    assert_eq!(detail["links"][0]["superseded"], false);
+    let kinds: Vec<&str> = detail["judgements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|j| j["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"merge"), "{kinds:?}");
+    let (status, body) = fx
+        .call(
+            "GET",
+            "/api/stories/00000000-0000-0000-0000-000000000099",
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_story")
+    );
+
+    // Role change and removal supersede; history keeps the rows.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{first}/memberships/{member_c}/role"),
+            Some(json!({"role": "excerpt", "decided_by": "منوچهر"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["membership"]["role"], "excerpt");
+    let moved_member = body["membership"]["id"].as_str().unwrap().to_string();
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{first}/memberships/{member_a}/remove"),
+            Some(json!({"decided_by": "منوچهر"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{first}/memberships/{member_a}/remove"),
+            Some(json!({"decided_by": "منوچهر"})),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::CONFLICT, "story_conflict")
+    );
+
+    // Split the remaining member onto a fresh story; unmerge the link.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{second}/split"),
+            Some(json!({"label": "جدا", "membership_ids": [], "decided_by": "منوچهر"})),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::CONFLICT, "story_conflict")
+    );
+    let (_, detail) = fx
+        .call("GET", &format!("/api/stories/{second}"), None)
+        .await;
+    let member_b = detail["story"]["memberships"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Splitting away the only member is refused (primary branch keeps one).
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{second}/split"),
+            Some(json!({"label": "جدا", "membership_ids": [member_b], "decided_by": "منوچهر"})),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::CONFLICT, "story_conflict")
+    );
+    // Give the first story a second current member again, then split it out.
+    add(first.clone(), doc("a.md"), "primary").await;
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{first}/split"),
+            Some(
+                json!({"label": "شاخه", "membership_ids": [moved_member], "decided_by": "منوچهر"}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["story"]["label"], "شاخه");
+    assert_eq!(body["link"]["kind"], "split");
+    let branch_id = body["story"]["id"].as_str().unwrap().to_string();
+    let (_, detail) = fx
+        .call("GET", &format!("/api/stories/{branch_id}"), None)
+        .await;
+    assert_eq!(detail["story"]["memberships"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["story"]["memberships"][0]["document_path"], "c.md");
+
+    let (status, _) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{first}/unmerge"),
+            Some(json!({"link_id": link_id, "decided_by": "منوچهر"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, detail) = fx.call("GET", &format!("/api/stories/{first}"), None).await;
+    let merge_link = detail["story"]["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["kind"] == "merge")
+        .unwrap();
+    assert_eq!(merge_link["superseded"], true);
+    let kinds: Vec<&str> = detail["story"]["judgements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|j| j["kind"].as_str().unwrap())
+        .collect();
+    for kind in [
+        "merge",
+        "unmerge",
+        "split",
+        "remove_membership",
+        "change_membership_role",
+    ] {
+        assert!(kinds.contains(&kind), "{kind} missing from {kinds:?}");
+    }
+}

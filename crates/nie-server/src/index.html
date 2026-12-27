@@ -40,6 +40,9 @@
   #stories-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .4rem; }
   #stories-list .story-label { font-weight: 600; }
   #stories-list .story-meta { font-size: .88em; opacity: .75; }
+  .story-detail { display: grid; gap: .4rem; margin: .4rem 0 .8rem; padding-inline-start: .8rem; border-inline-start: 2px solid #8884; }
+  .story-detail h4 { margin: .4rem 0 0; }
+  .story-history { margin: 0; padding-inline-start: 1.2rem; font-size: .92em; }
   #hypotheses-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .8rem; }
   #hypotheses-list .hypothesis-kind { font-weight: 600; }
   #hypotheses-list .hypothesis-meta { font-size: .88em; opacity: .75; }
@@ -396,6 +399,44 @@ const CATALOGS = {
     "error_unknown_document": "That note does not exist.",
     "error_unknown_block": "That block does not exist.",
     "error_story_conflict": "That story change does not fit the current records.",
+    "story_details": "Details",
+    "story_details_hide": "Hide details",
+    "story_no_members": "No members yet.",
+    "story_member_block": "one block of {path}",
+    "story_member_remove": "Remove",
+    "story_member_remove_confirm": "Remove {path} from the story {label}? Nothing is deleted: the membership is superseded and stays in the history, and you can add it again.",
+    "story_add_member": "Add member",
+    "story_add_member_pick": "Pick a note…",
+    "story_no_documents": "No notes to pick yet; run an analysis first.",
+    "story_documents_truncated": "Only the first notes are listed.",
+    "story_merge": "Merge",
+    "story_merge_pick": "Merge with…",
+    "story_merge_confirm": "Merge the stories {label} and {other}? Both stories and all their members stay; they are linked as one narrative, search covers both, and you can unmerge later. Nothing is deleted.",
+    "story_merged_with": "Merged with {label}",
+    "story_split_from": "Split off from {label}",
+    "story_split_into": "Split off into {label}",
+    "story_unmerge": "Unmerge",
+    "story_unmerge_confirm": "Unmerge {label} and {other}? The link is superseded and stays in the history; members do not move.",
+    "story_split": "Split selected members out",
+    "story_split_label_placeholder": "Name of the new story…",
+    "story_split_hint": "Tick members above, name the new story, then split. The original story keeps its identity and the rest of its members; nothing is deleted.",
+    "story_split_confirm": "Move the ticked members out of {label} into a new story named {other}? The original memberships are superseded and stay in the history.",
+    "story_split_none": "Tick at least one member to split out first.",
+    "story_history": "Decision history",
+    "story_history_empty": "No decisions recorded for its members or links yet.",
+    "judgement_create_story": "story created",
+    "judgement_rename_story": "story renamed",
+    "judgement_add_membership": "member added",
+    "judgement_accept_candidate": "candidate accepted as member",
+    "judgement_merge": "stories merged",
+    "judgement_unmerge": "stories unmerged",
+    "judgement_split": "story split",
+    "judgement_refine_membership": "membership refined to blocks",
+    "judgement_remove_membership": "member removed",
+    "judgement_change_membership_role": "member role changed",
+    "judgement_by": "by {name}",
+    "error_unknown_membership": "That membership does not exist.",
+    "error_unknown_story_link": "That story link does not exist.",
     "error_unknown_hypothesis": "That hypothesis does not exist.",
     "error_hypothesis_conflict": "That hypothesis is already decided that way.",
     "review": "Review",
@@ -634,6 +675,44 @@ const CATALOGS = {
     "error_unknown_document": "چنین یادداشتی وجود ندارد.",
     "error_unknown_block": "چنین بلوکی وجود ندارد.",
     "error_story_conflict": "این تغییر با ثبت‌های فعلی داستان نمی‌خواند.",
+    "story_details": "جزئیات",
+    "story_details_hide": "بستن جزئیات",
+    "story_no_members": "هنوز عضوی ندارد.",
+    "story_member_block": "یک بلوک از {path}",
+    "story_member_remove": "برداشتن",
+    "story_member_remove_confirm": "{path} از داستان {label} برداشته شود؟ هیچ چیزی حذف نمی‌شود: عضویت کنار گذاشته می‌شود و در تاریخچه می‌ماند و می‌توانید دوباره اضافه‌اش کنید.",
+    "story_add_member": "افزودن عضو",
+    "story_add_member_pick": "یادداشتی انتخاب کنید…",
+    "story_no_documents": "هنوز یادداشتی برای انتخاب نیست؛ اول تحلیل را اجرا کنید.",
+    "story_documents_truncated": "فقط نخستین یادداشت‌ها فهرست شده‌اند.",
+    "story_merge": "یکی کردن",
+    "story_merge_pick": "یکی کردن با…",
+    "story_merge_confirm": "داستان‌های {label} و {other} یکی شوند؟ هر دو داستان و همهٔ اعضایشان می‌مانند؛ به‌عنوان یک روایت به هم پیوند می‌خورند، جست‌وجو هر دو را پوشش می‌دهد و بعداً می‌توانید جدایشان کنید. هیچ چیزی حذف نمی‌شود.",
+    "story_merged_with": "با {label} یکی شده است",
+    "story_split_from": "از {label} جدا شده است",
+    "story_split_into": "به {label} جدا شده است",
+    "story_unmerge": "جدا کردن پیوند",
+    "story_unmerge_confirm": "پیوند {label} و {other} برداشته شود؟ پیوند کنار گذاشته می‌شود و در تاریخچه می‌ماند؛ اعضا جابه‌جا نمی‌شوند.",
+    "story_split": "جدا کردن اعضای انتخاب‌شده",
+    "story_split_label_placeholder": "نام داستان تازه…",
+    "story_split_hint": "اعضا را در بالا انتخاب کنید، نام داستان تازه را بنویسید و جدا کنید. داستان اصلی هویت و بقیهٔ اعضایش را نگه می‌دارد؛ هیچ چیزی حذف نمی‌شود.",
+    "story_split_confirm": "اعضای انتخاب‌شده از {label} به داستان تازه‌ای به نام {other} بروند؟ عضویت‌های اصلی کنار گذاشته می‌شوند و در تاریخچه می‌مانند.",
+    "story_split_none": "اول دست‌کم یک عضو را برای جدا کردن انتخاب کنید.",
+    "story_history": "تاریخچهٔ تصمیم‌ها",
+    "story_history_empty": "هنوز تصمیمی برای اعضا یا پیوندهایش ثبت نشده است.",
+    "judgement_create_story": "داستان ساخته شد",
+    "judgement_rename_story": "نام داستان عوض شد",
+    "judgement_add_membership": "عضو افزوده شد",
+    "judgement_accept_candidate": "کاندید به‌عنوان عضو پذیرفته شد",
+    "judgement_merge": "داستان‌ها یکی شدند",
+    "judgement_unmerge": "پیوند داستان‌ها برداشته شد",
+    "judgement_split": "داستان جدا شد",
+    "judgement_refine_membership": "عضویت به بلوک‌ها ریز شد",
+    "judgement_remove_membership": "عضو برداشته شد",
+    "judgement_change_membership_role": "نقش عضو عوض شد",
+    "judgement_by": "به دست {name}",
+    "error_unknown_membership": "چنین عضویتی وجود ندارد.",
+    "error_unknown_story_link": "چنین پیوند داستانی وجود ندارد.",
     "error_unknown_hypothesis": "چنین فرضیه‌ای وجود ندارد.",
     "error_hypothesis_conflict": "این فرضیه از پیش همین‌طور تصمیم گرفته شده است.",
     "review": "بازبینی",
@@ -857,7 +936,7 @@ function render() {
       : t("outcome_failed", { message: outcome.message });
   $("search-button").disabled = !state.vault;
   $("story-create-button").disabled = locked;
-  document.querySelectorAll(".hypothesis-decide, .candidate-decide, .entity-decide").forEach((el) => { el.disabled = locked || extracting; });
+  document.querySelectorAll(".hypothesis-decide, .candidate-decide, .entity-decide, .story-decide").forEach((el) => { el.disabled = locked || extracting; });
   $("entities-extract-button").disabled = locked || extracting || !state.vault;
   $("semantic-index-button").disabled = locked || extracting || indexing || !state.vault;
   $("start-button").disabled = jobActive() || !state.vault;
@@ -1414,9 +1493,266 @@ $("semantic-index-button").addEventListener("click", () => act(async () => {
   }
 }));
 
-// ---- stories (DEC-018) ------------------------------------------------------------
-// Minimal on purpose: list and create. Membership, merge and split live in the
-// API for now; the page does not half-build a review workflow.
+// ---- stories (DEC-018, DEC-028) ------------------------------------------------------
+// List and create, plus the full story workflow in an expandable detail:
+// members with roles (add, remove, change role), merge and unmerge, split
+// selected members onto a fresh story, and the decision history. Every
+// write is a recorded judgement; confirmations say plainly that nothing
+// is deleted. Buttons are disabled while a job runs (the server refuses
+// too).
+let expandedStoryId = "";   // story whose detail is open ("" = none)
+let storyDetailAnswer = null; // last /api/stories/:id answer for the open story
+let documentsAnswer = null;   // last /api/documents answer (add-member picker)
+
+function roleSelect(current) {
+  const select = document.createElement("select");
+  select.className = "story-decide";
+  for (const name of CANDIDATE_ROLES) {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = t("role_" + name);
+    select.appendChild(option);
+  }
+  if (current) select.value = current;
+  return select;
+}
+
+async function refreshStories() {
+  await loadStories();
+  if (expandedStoryId) {
+    storyDetailAnswer = await api("GET", "/api/stories/" + expandedStoryId);
+    renderStories();
+  }
+  await loadCandidates();
+}
+
+function renderStoryDetail(story, detail) {
+  const box = document.createElement("div");
+  box.className = "story-detail";
+  const current = detail.memberships.filter((member) => !member.superseded);
+  const splitChecks = [];
+
+  if (current.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = t("story_no_members");
+    box.appendChild(empty);
+  }
+  for (const member of current) {
+    const row = document.createElement("div");
+    row.className = "row story-member";
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.className = "story-decide story-split-check";
+    splitChecks.push({ check, id: member.id });
+    row.appendChild(check);
+    const path = document.createElement("span");
+    path.className = "grow";
+    const pathText = document.createElement("span");
+    pathText.className = "ltr";
+    pathText.dir = "ltr";
+    pathText.textContent = member.document_path || member.document_id || "";
+    if (member.block_id) {
+      path.appendChild(document.createTextNode(
+        t("story_member_block", { path: "" }).replace(/\s+$/, "") + " "));
+      path.appendChild(pathText);
+    } else {
+      path.appendChild(pathText);
+    }
+    if (member.document_state === "tombstoned") {
+      const stateMeta = document.createElement("span");
+      stateMeta.className = "story-meta";
+      stateMeta.textContent = " · " + t("document_tombstoned");
+      path.appendChild(stateMeta);
+    }
+    row.appendChild(path);
+    const role = roleSelect(member.role);
+    role.addEventListener("change", () => act(async () => {
+      await api("POST",
+        "/api/stories/" + story.id + "/memberships/" + member.id + "/role",
+        { role: role.value });
+      await refreshStories();
+    }));
+    row.appendChild(role);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "story-decide";
+    remove.textContent = t("story_member_remove");
+    remove.addEventListener("click", () => act(async () => {
+      if (!confirm(t("story_member_remove_confirm",
+        { path: member.document_path || "", label: story.label }))) return;
+      await api("POST",
+        "/api/stories/" + story.id + "/memberships/" + member.id + "/remove", {});
+      await refreshStories();
+    }));
+    row.appendChild(remove);
+    box.appendChild(row);
+  }
+
+  // Add a member from the live documents.
+  const addRow = document.createElement("div");
+  addRow.className = "row";
+  const picker = document.createElement("select");
+  picker.className = "grow story-decide";
+  const documents = (documentsAnswer && documentsAnswer.documents) || [];
+  const pick = document.createElement("option");
+  pick.value = "";
+  pick.textContent = documents.length === 0
+    ? t("story_no_documents") : t("story_add_member_pick");
+  picker.appendChild(pick);
+  for (const document_ of documents) {
+    const option = document.createElement("option");
+    option.value = document_.document_id;
+    option.textContent = document_.path;
+    picker.appendChild(option);
+  }
+  picker.disabled = documents.length === 0;
+  addRow.appendChild(picker);
+  const addRole = roleSelect("primary");
+  addRow.appendChild(addRole);
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "story-decide";
+  add.textContent = t("story_add_member");
+  add.addEventListener("click", () => act(async () => {
+    if (!picker.value) return;
+    await api("POST", "/api/stories/" + story.id + "/memberships",
+      { document_id: picker.value, role: addRole.value });
+    await refreshStories();
+  }));
+  addRow.appendChild(add);
+  box.appendChild(addRow);
+  if (documentsAnswer && documentsAnswer.truncated) {
+    const note = document.createElement("p");
+    note.className = "muted";
+    note.textContent = t("story_documents_truncated");
+    box.appendChild(note);
+  }
+
+  // Merge with another story (not one already merged with this one).
+  const others = ((storiesAnswer && storiesAnswer.stories) || [])
+    .filter((other) => other.id !== story.id && !story.merged_with.includes(other.id));
+  if (others.length > 0) {
+    const mergeRow = document.createElement("div");
+    mergeRow.className = "row";
+    const mergePick = document.createElement("select");
+    mergePick.className = "grow story-decide";
+    const mergeHint = document.createElement("option");
+    mergeHint.value = "";
+    mergeHint.textContent = t("story_merge_pick");
+    mergePick.appendChild(mergeHint);
+    for (const other of others) {
+      const option = document.createElement("option");
+      option.value = other.id;
+      option.textContent = other.label;
+      mergePick.appendChild(option);
+    }
+    mergeRow.appendChild(mergePick);
+    const merge = document.createElement("button");
+    merge.type = "button";
+    merge.className = "story-decide";
+    merge.textContent = t("story_merge");
+    merge.addEventListener("click", () => act(async () => {
+      if (!mergePick.value) return;
+      const other = others.find((candidate) => candidate.id === mergePick.value);
+      if (!confirm(t("story_merge_confirm",
+        { label: story.label, other: other.label }))) return;
+      await api("POST", "/api/stories/" + story.id + "/merge",
+        { other_story_id: mergePick.value });
+      await refreshStories();
+    }));
+    mergeRow.appendChild(merge);
+    box.appendChild(mergeRow);
+  }
+
+  // Current links, with unmerge for merge links.
+  for (const link of detail.links.filter((found) => !found.superseded)) {
+    const row = document.createElement("div");
+    row.className = "row";
+    const text = document.createElement("span");
+    text.className = "grow";
+    text.textContent = link.kind === "merge"
+      ? t("story_merged_with", { label: link.other_label })
+      : t(link.story_a === story.id ? "story_split_into" : "story_split_from",
+          { label: link.other_label });
+    row.appendChild(text);
+    if (link.kind === "merge") {
+      const unmerge = document.createElement("button");
+      unmerge.type = "button";
+      unmerge.className = "story-decide";
+      unmerge.textContent = t("story_unmerge");
+      unmerge.addEventListener("click", () => act(async () => {
+        if (!confirm(t("story_unmerge_confirm",
+          { label: story.label, other: link.other_label }))) return;
+        await api("POST", "/api/stories/" + story.id + "/unmerge",
+          { link_id: link.id });
+        await refreshStories();
+      }));
+      row.appendChild(unmerge);
+    }
+    box.appendChild(row);
+  }
+
+  // Split the ticked members onto a fresh story.
+  if (current.length > 1) {
+    const hint = document.createElement("p");
+    hint.className = "muted";
+    hint.textContent = t("story_split_hint");
+    box.appendChild(hint);
+    const splitRow = document.createElement("div");
+    splitRow.className = "row";
+    const splitLabel = document.createElement("input");
+    splitLabel.type = "text";
+    splitLabel.className = "grow story-decide";
+    splitLabel.placeholder = t("story_split_label_placeholder");
+    splitRow.appendChild(splitLabel);
+    const split = document.createElement("button");
+    split.type = "button";
+    split.className = "story-decide";
+    split.textContent = t("story_split");
+    split.addEventListener("click", () => act(async () => {
+      const moved = splitChecks.filter((entry) => entry.check.checked)
+        .map((entry) => entry.id);
+      if (moved.length === 0) {
+        notice(t("story_split_none"));
+        return;
+      }
+      const label = splitLabel.value.trim();
+      if (!label) return;
+      if (!confirm(t("story_split_confirm",
+        { label: story.label, other: label }))) return;
+      await api("POST", "/api/stories/" + story.id + "/split",
+        { label, membership_ids: moved });
+      await refreshStories();
+    }));
+    splitRow.appendChild(split);
+    box.appendChild(splitRow);
+  }
+
+  // Decision history.
+  const historyTitle = document.createElement("h4");
+  historyTitle.textContent = t("story_history");
+  box.appendChild(historyTitle);
+  if (detail.judgements.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = t("story_history_empty");
+    box.appendChild(empty);
+  }
+  const history = document.createElement("ul");
+  history.className = "story-history";
+  for (const judgement of detail.judgements) {
+    const item = document.createElement("li");
+    let text = t("judgement_" + judgement.kind) + " · " +
+      t("judgement_by", { name: judgement.decided_by });
+    if (judgement.reason) text += " · " + judgement.reason;
+    item.textContent = text;
+    history.appendChild(item);
+  }
+  box.appendChild(history);
+  return box;
+}
+
 function renderStories() {
   renderSearchFilters();
   const list = $("stories-list");
@@ -1438,7 +1774,32 @@ function renderStories() {
     }
     meta.textContent = text;
     li.appendChild(meta);
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.textContent = expandedStoryId === story.id
+      ? t("story_details_hide") : t("story_details");
+    toggle.addEventListener("click", () => act(async () => {
+      if (expandedStoryId === story.id) {
+        expandedStoryId = "";
+        storyDetailAnswer = null;
+        renderStories();
+        return;
+      }
+      expandedStoryId = story.id;
+      storyDetailAnswer = await api("GET", "/api/stories/" + story.id);
+      documentsAnswer = await api("GET", "/api/documents");
+      renderStories();
+    }));
+    li.appendChild(document.createTextNode(" "));
+    li.appendChild(toggle);
+    if (expandedStoryId === story.id && storyDetailAnswer) {
+      li.appendChild(renderStoryDetail(story, storyDetailAnswer.story));
+    }
     list.appendChild(li);
+  }
+  if (state) {
+    document.querySelectorAll(".story-decide")
+      .forEach((el) => { el.disabled = state.locked || extracting; });
   }
 }
 async function loadStories() {

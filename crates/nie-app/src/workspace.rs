@@ -16,11 +16,11 @@ use crate::semantic::{
     SearchMode, SearchOutcome, SemanticIndexReport, SemanticModelError, SemanticStatus,
 };
 use crate::settings::{load_or_default, save_settings, Language, Settings, SettingsError};
-use crate::story::{HumanJudgement, StoryView};
+use crate::story::{DocumentChoice, HumanJudgement, StoryDetail, StoryView};
 use nie_domain::{
     ContinuityJudgement, Entity, EntityCandidateId, EntityKind, HypothesisId,
-    MembershipCandidateId, MembershipRole, MembershipTarget, Motif, MotifCandidateId, Relation,
-    RelationCandidateId, ReviewState, Story, StoryId, StoryMembership,
+    MembershipCandidateId, MembershipId, MembershipRole, MembershipTarget, Motif, MotifCandidateId,
+    Relation, RelationCandidateId, ReviewState, Story, StoryId, StoryLinkId, StoryMembership,
 };
 use nie_storage::{
     EntityCandidateRecord, EntityRecord, HypothesisRecord, MembershipCandidateRecord,
@@ -651,6 +651,47 @@ impl Workspace {
         judgement: &HumanJudgement,
     ) -> Result<StoryMembership, WorkspaceError> {
         self.judgement_write(|app| app.add_membership(story, target, role, judgement))
+    }
+
+    /// One story in full (DEC-028). Read-only, answers while a job runs.
+    pub fn story_detail(&self, story: StoryId) -> Result<Option<StoryDetail>, WorkspaceError> {
+        Ok(self.lock().app.story_detail(story)?)
+    }
+
+    /// Live documents for the add-member picker (DEC-028). Read-only.
+    pub fn document_choices(
+        &self,
+        cap: usize,
+    ) -> Result<(Vec<DocumentChoice>, bool), WorkspaceError> {
+        Ok(self.lock().app.document_choices(cap)?)
+    }
+
+    /// Unmerge by a recorded judgement: the link is superseded (DEC-028).
+    pub fn unmerge(
+        &self,
+        link: StoryLinkId,
+        judgement: &HumanJudgement,
+    ) -> Result<(), WorkspaceError> {
+        self.judgement_write(|app| app.unmerge(link, judgement))
+    }
+
+    /// Remove a membership by a recorded judgement (DEC-028).
+    pub fn remove_membership(
+        &self,
+        membership: MembershipId,
+        judgement: &HumanJudgement,
+    ) -> Result<(), WorkspaceError> {
+        self.judgement_write(|app| app.remove_membership(membership, judgement))
+    }
+
+    /// Change a membership's role by a recorded judgement (DEC-028).
+    pub fn change_membership_role(
+        &self,
+        membership: MembershipId,
+        role: MembershipRole,
+        judgement: &HumanJudgement,
+    ) -> Result<StoryMembership, WorkspaceError> {
+        self.judgement_write(|app| app.change_membership_role(membership, role, judgement))
     }
 
     /// Continuity hypotheses of the active vault with judging context

@@ -39,7 +39,10 @@ pub use settings::{
     load_or_default, load_settings, save_settings, Language, OllamaSettings, Settings,
     SettingsError, DEFAULT_PORT, MIN_PORT, SETTINGS_FILE,
 };
-pub use story::{HumanJudgement, StoryCandidate, StoryView};
+pub use story::{
+    DocumentChoice, HumanJudgement, MembershipDetail, StoryCandidate, StoryDetail, StoryLinkDetail,
+    StoryView,
+};
 pub use workspace::{Workspace, WorkspaceError};
 
 // Re-exported so the web layer can name story and continuity records without

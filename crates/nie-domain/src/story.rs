@@ -187,6 +187,10 @@ pub enum JudgementKind {
     Split,
     /// A document-level membership was refined into block-level ones.
     RefineMembership,
+    /// A membership was removed (superseded with no replacement, DEC-028).
+    RemoveMembership,
+    /// A membership's role was changed (superseded by a fresh membership).
+    ChangeMembershipRole,
 }
 
 impl JudgementKind {
@@ -201,6 +205,8 @@ impl JudgementKind {
             JudgementKind::Unmerge => "unmerge",
             JudgementKind::Split => "split",
             JudgementKind::RefineMembership => "refine_membership",
+            JudgementKind::RemoveMembership => "remove_membership",
+            JudgementKind::ChangeMembershipRole => "change_membership_role",
         }
     }
 
@@ -215,6 +221,8 @@ impl JudgementKind {
             "unmerge" => JudgementKind::Unmerge,
             "split" => JudgementKind::Split,
             "refine_membership" => JudgementKind::RefineMembership,
+            "remove_membership" => JudgementKind::RemoveMembership,
+            "change_membership_role" => JudgementKind::ChangeMembershipRole,
             _ => return None,
         })
     }

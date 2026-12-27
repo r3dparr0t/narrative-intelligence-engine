@@ -5,9 +5,12 @@
 //! candidate, a co-occurrence, or a search result into a story or membership
 //! without one (ST4, ST5). Records are superseded, never deleted.
 
+use std::collections::{HashMap, HashSet};
+
 use nie_domain::{
-    BlockId, DocumentId, JudgementKind, MembershipId, MembershipRole, MembershipTarget, Story,
-    StoryError, StoryId, StoryJudgement, StoryLink, StoryLinkId, StoryLinkKind, StoryMembership,
+    BlockId, DocumentId, DocumentLifecycle, JudgementKind, MembershipId, MembershipRole,
+    MembershipTarget, Story, StoryError, StoryId, StoryJudgement, StoryLink, StoryLinkId,
+    StoryLinkKind, StoryMembership,
 };
 use nie_storage::StoredBlock;
 
@@ -86,6 +89,55 @@ impl StoryCandidate {
     pub fn basis(&self) -> &str {
         &self.basis
     }
+}
+
+/// One membership with the path of the document it names (for a block
+/// membership, the document the block was parsed from).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MembershipDetail {
+    /// The membership itself, superseded or not.
+    pub membership: StoryMembership,
+    /// The document's last known path, when it is still stored.
+    pub document_path: Option<String>,
+    /// Whether that document is live or tombstoned, when known.
+    pub document_state: Option<DocumentLifecycle>,
+}
+
+/// One merge or split link with the other story named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoryLinkDetail {
+    /// The link itself, superseded or not.
+    pub link: StoryLink,
+    /// The story at the other end.
+    pub other_story_id: StoryId,
+    /// Its current label.
+    pub other_label: String,
+}
+
+/// Everything the page shows for one story (DEC-028): current and
+/// superseded memberships with document paths, merge/split links, and
+/// the judgements that touched its memberships and links, oldest first.
+/// (A story's creation judgement names no story in storage, so history
+/// starts at its first membership or link decision.)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoryDetail {
+    /// The story itself.
+    pub story: Story,
+    /// All memberships, current and superseded, in creation order.
+    pub memberships: Vec<MembershipDetail>,
+    /// All links touching the story, current and superseded.
+    pub links: Vec<StoryLinkDetail>,
+    /// The judgements behind those memberships and links.
+    pub judgements: Vec<StoryJudgement>,
+}
+
+/// One live document the author can pick as a member (DEC-028).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentChoice {
+    /// Its identity.
+    pub document_id: DocumentId,
+    /// Its vault-relative path.
+    pub path: String,
 }
 
 /// A story with its current memberships and the stories it is merged with.
@@ -332,6 +384,144 @@ impl App {
         self.store_mut()
             .refine_membership(membership, &replacements, &record)?;
         Ok(replacements)
+    }
+
+    /// Remove a membership by a recorded judgement (DEC-028): superseded
+    /// with no replacement, never deleted.
+    pub fn remove_membership(
+        &mut self,
+        membership: MembershipId,
+        judgement: &HumanJudgement,
+    ) -> Result<(), AppError> {
+        let record = self.judgement(JudgementKind::RemoveMembership, judgement, None)?;
+        self.store_mut().remove_membership(membership, &record)?;
+        Ok(())
+    }
+
+    /// Change a membership's role by a recorded judgement (DEC-028): a
+    /// fresh membership on the same story and target supersedes the old.
+    pub fn change_membership_role(
+        &mut self,
+        membership: MembershipId,
+        role: MembershipRole,
+        judgement: &HumanJudgement,
+    ) -> Result<StoryMembership, AppError> {
+        let original = self
+            .store()
+            .membership(membership)?
+            .ok_or(nie_storage::StoreError::UnknownMembership(membership))?;
+        let record = self.judgement(JudgementKind::ChangeMembershipRole, judgement, None)?;
+        let replacement = StoryMembership::new(
+            self.ids().membership_id(),
+            original.story_id(),
+            original.target(),
+            role,
+            record.id(),
+            self.now_ms(),
+        );
+        self.store_mut()
+            .change_membership_role(membership, &replacement, &record)?;
+        Ok(replacement)
+    }
+
+    /// One story in full (DEC-028), or `None` when it does not exist.
+    pub fn story_detail(&self, story: StoryId) -> Result<Option<StoryDetail>, AppError> {
+        let Some(story) = self.store().story(story)? else {
+            return Ok(None);
+        };
+        // Document paths and states across every vault: stories are not
+        // vault-scoped (DEC-022).
+        let mut documents: HashMap<DocumentId, (String, DocumentLifecycle)> = HashMap::new();
+        for root in self.store().roots()? {
+            for document in self.store().documents(root.source_root_id)? {
+                documents.insert(
+                    document.document_id,
+                    (document.path.as_str().to_string(), document.lifecycle),
+                );
+            }
+        }
+        let mut judgement_ids: HashSet<nie_domain::JudgementId> = HashSet::new();
+        let mut memberships = Vec::new();
+        for membership in self.store().memberships_of(story.id(), true)? {
+            judgement_ids.insert(membership.judgement_id());
+            if let Some(superseding) = membership.superseded_by_judgement() {
+                judgement_ids.insert(superseding);
+            }
+            let document_id = match membership.target() {
+                MembershipTarget::Document(document) => Some(document),
+                MembershipTarget::Block(block) => self
+                    .store()
+                    .block_document(block)?
+                    .map(|found| found.document_id),
+            };
+            let (document_path, document_state) =
+                match document_id.and_then(|id| documents.get(&id)) {
+                    Some((path, state)) => (Some(path.clone()), Some(*state)),
+                    None => (None, None),
+                };
+            memberships.push(MembershipDetail {
+                membership,
+                document_path,
+                document_state,
+            });
+        }
+        let labels: HashMap<StoryId, String> = self
+            .store()
+            .stories()?
+            .into_iter()
+            .map(|other| (other.id(), other.label().to_string()))
+            .collect();
+        let mut links = Vec::new();
+        for link in self.store().story_links(true)? {
+            let other = if link.story_a() == story.id() {
+                link.story_b()
+            } else if link.story_b() == story.id() {
+                link.story_a()
+            } else {
+                continue;
+            };
+            judgement_ids.insert(link.judgement_id());
+            if let Some(superseding) = link.superseded_by_judgement() {
+                judgement_ids.insert(superseding);
+            }
+            links.push(StoryLinkDetail {
+                other_label: labels.get(&other).cloned().unwrap_or_default(),
+                other_story_id: other,
+                link,
+            });
+        }
+        let judgements = self
+            .store()
+            .story_judgements()?
+            .into_iter()
+            .filter(|judgement| judgement_ids.contains(&judgement.id()))
+            .collect();
+        Ok(Some(StoryDetail {
+            story,
+            memberships,
+            links,
+            judgements,
+        }))
+    }
+
+    /// Live documents the author can pick as members (DEC-028), every
+    /// vault, path order, capped; the flag says the cap hid some.
+    pub fn document_choices(&self, cap: usize) -> Result<(Vec<DocumentChoice>, bool), AppError> {
+        let mut choices = Vec::new();
+        for root in self.store().roots()? {
+            for document in self.store().documents(root.source_root_id)? {
+                if document.lifecycle == DocumentLifecycle::Live {
+                    choices.push(DocumentChoice {
+                        document_id: document.document_id,
+                        path: document.path.as_str().to_string(),
+                    });
+                }
+            }
+        }
+        choices.sort_by(|a, b| a.path.cmp(&b.path));
+        let truncated = choices.len() > cap;
+        choices.truncate(cap);
+        Ok((choices, truncated))
     }
 
     /// Every story with its current memberships and merge partners.

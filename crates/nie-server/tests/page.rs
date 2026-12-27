@@ -483,3 +483,39 @@ fn the_page_has_entity_and_motif_search_filters() {
         assert!(PAGE.contains(word), "no Persian filter wording {word}");
     }
 }
+
+#[test]
+fn the_stories_card_has_the_merge_split_workflow() {
+    // DEC-028: expandable story detail with member edits, merge/unmerge,
+    // split and decision history, all through the API.
+    for endpoint in [
+        "/api/documents",
+        "/merge",
+        "/unmerge",
+        "/split",
+        "/remove",
+        "/role",
+    ] {
+        assert!(PAGE.contains(endpoint), "the page never calls {endpoint}");
+    }
+    for key in [
+        "story_details",
+        "story_member_remove_confirm",
+        "story_merge_confirm",
+        "story_unmerge_confirm",
+        "story_split_confirm",
+        "story_history",
+        "judgement_remove_membership",
+        "judgement_change_membership_role",
+    ] {
+        assert!(PAGE.contains(&format!("\"{key}\"")), "no catalog key {key}");
+    }
+    assert!(
+        PAGE.contains("confirm("),
+        "destructive-looking actions never confirm"
+    );
+    assert!(
+        PAGE.contains("story-decide"),
+        "story controls are not lockable during a job"
+    );
+}

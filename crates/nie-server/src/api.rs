@@ -60,7 +60,20 @@ pub fn router(state: AppState) -> Router {
             get(get_semantic_index).post(post_semantic_index),
         )
         .route("/api/stories", get(get_stories).post(post_story))
+        .route("/api/stories/:id", get(get_story_detail))
         .route("/api/stories/:id/memberships", post(post_membership))
+        .route(
+            "/api/stories/:id/memberships/:membership_id/remove",
+            post(post_membership_remove),
+        )
+        .route(
+            "/api/stories/:id/memberships/:membership_id/role",
+            post(post_membership_role),
+        )
+        .route("/api/stories/:id/merge", post(post_story_merge))
+        .route("/api/stories/:id/unmerge", post(post_story_unmerge))
+        .route("/api/stories/:id/split", post(post_story_split))
+        .route("/api/documents", get(get_documents))
         .route("/api/hypotheses", get(get_hypotheses))
         .route("/api/hypotheses/:id/accept", post(post_hypothesis_accept))
         .route("/api/hypotheses/:id/reject", post(post_hypothesis_reject))
@@ -882,6 +895,227 @@ async fn post_membership(
         .workspace()
         .add_membership(story, target, role, &judgement)?;
     Ok(Json(json!({ "membership": membership_json(&membership) })))
+}
+
+// ---- handlers: story detail, merge/split, membership edits (DEC-028) ------------------
+//
+// The page's story workflow. Every write is a recorded judgement through
+// the workspace lock (refused while a job or model run is busy); reads
+// answer any time. Nothing is deleted: removal, role change, unmerge and
+// split all supersede, and the detail view shows the history.
+
+fn story_id_from(text: &str) -> Result<nie_app::StoryId, ApiError> {
+    nie_app::StoryId::parse(text).ok_or_else(|| ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid",
+        message: format!("`{text}` is not a story id"),
+        field: Some("story_id"),
+    })
+}
+
+fn membership_id_from(text: &str) -> Result<nie_app::MembershipId, ApiError> {
+    nie_app::MembershipId::parse(text).ok_or_else(|| ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid",
+        message: format!("`{text}` is not a membership id"),
+        field: Some("membership_id"),
+    })
+}
+
+fn role_from(map: &Map<String, Value>) -> Result<nie_app::MembershipRole, ApiError> {
+    match map.get("role") {
+        Some(Value::String(role)) => nie_app::MembershipRole::parse(role).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{role}` is not a registered membership role"),
+            field: Some("role"),
+        }),
+        Some(_) => Err(ApiError::bad_request("`role` must be text")),
+        None => Err(ApiError::bad_request("`role` is missing")),
+    }
+}
+
+fn link_json(link: &nie_app::StoryLink) -> Value {
+    json!({
+        "id": link.id().as_uuid().to_string(),
+        "story_a": link.story_a().as_uuid().to_string(),
+        "story_b": link.story_b().as_uuid().to_string(),
+        "kind": link.kind().as_str(),
+        "superseded": link.is_superseded(),
+    })
+}
+
+async fn get_story_detail(
+    State(app): State<AppState>,
+    axum::extract::Path(story_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let story = story_id_from(&story_id)?;
+    let detail = app
+        .workspace()
+        .story_detail(story)?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "unknown_story", "unknown story"))?;
+    Ok(Json(json!({
+        "story": {
+            "id": detail.story.id().as_uuid().to_string(),
+            "label": detail.story.label(),
+            "description": detail.story.description(),
+            "memberships": detail.memberships.iter().map(|found| {
+                let mut value = membership_json(&found.membership);
+                value["document_path"] = json!(found.document_path);
+                value["document_state"] = json!(found.document_state.map(|state| match state {
+                    nie_app::DocumentLifecycle::Live => "live",
+                    nie_app::DocumentLifecycle::Tombstoned => "tombstoned",
+                }));
+                value
+            }).collect::<Vec<_>>(),
+            "links": detail.links.iter().map(|found| {
+                let mut value = link_json(&found.link);
+                value["other_story_id"] = json!(found.other_story_id.as_uuid().to_string());
+                value["other_label"] = json!(found.other_label);
+                value
+            }).collect::<Vec<_>>(),
+            "judgements": detail.judgements.iter().map(|judgement| json!({
+                "id": judgement.id().as_uuid().to_string(),
+                "kind": judgement.kind().as_str(),
+                "decided_by": judgement.decided_by(),
+                "reason": judgement.reason(),
+                "created_at_ms": judgement.created_at_ms(),
+            })).collect::<Vec<_>>(),
+        },
+    })))
+}
+
+async fn get_documents(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let (documents, truncated) = app.workspace().document_choices(500)?;
+    Ok(Json(json!({
+        "documents": documents.iter().map(|document| json!({
+            "document_id": document.document_id.as_uuid().to_string(),
+            "path": document.path,
+        })).collect::<Vec<_>>(),
+        "truncated": truncated,
+    })))
+}
+
+async fn post_story_merge(
+    State(app): State<AppState>,
+    axum::extract::Path(story_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let story = story_id_from(&story_id)?;
+    let map = object(body)?;
+    let other = match map.get("other_story_id") {
+        Some(Value::String(text)) => nie_app::StoryId::parse(text).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{text}` is not a story id"),
+            field: Some("other_story_id"),
+        })?,
+        Some(_) => return Err(ApiError::bad_request("`other_story_id` must be text")),
+        None => return Err(ApiError::bad_request("`other_story_id` is missing")),
+    };
+    let judgement = judgement_from(&map)?;
+    let link = app.workspace().merge_stories(story, other, &judgement)?;
+    Ok(Json(json!({ "link": link_json(&link) })))
+}
+
+async fn post_story_unmerge(
+    State(app): State<AppState>,
+    axum::extract::Path(story_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let _story = story_id_from(&story_id)?;
+    let map = object(body)?;
+    let link = match map.get("link_id") {
+        Some(Value::String(text)) => nie_app::StoryLinkId::parse(text).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{text}` is not a story link id"),
+            field: Some("link_id"),
+        })?,
+        Some(_) => return Err(ApiError::bad_request("`link_id` must be text")),
+        None => return Err(ApiError::bad_request("`link_id` is missing")),
+    };
+    let judgement = judgement_from(&map)?;
+    app.workspace().unmerge(link, &judgement)?;
+    Ok(Json(json!({ "unmerged": link.as_uuid().to_string() })))
+}
+
+async fn post_story_split(
+    State(app): State<AppState>,
+    axum::extract::Path(story_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let story = story_id_from(&story_id)?;
+    let map = object(body)?;
+    let label = match map.get("label") {
+        Some(Value::String(label)) => label.clone(),
+        Some(_) => return Err(ApiError::bad_request("`label` must be text")),
+        None => return Err(ApiError::bad_request("`label` is missing")),
+    };
+    let moved = match map.get("membership_ids") {
+        Some(Value::Array(items)) => {
+            let mut moved = Vec::new();
+            for item in items {
+                let Some(text) = item.as_str() else {
+                    return Err(ApiError::bad_request("`membership_ids` must be text ids"));
+                };
+                moved.push(membership_id_from(text)?);
+            }
+            moved
+        }
+        Some(_) => return Err(ApiError::bad_request("`membership_ids` must be a list")),
+        None => return Err(ApiError::bad_request("`membership_ids` is missing")),
+    };
+    let judgement = judgement_from(&map)?;
+    let (branch, link) = app
+        .workspace()
+        .split_story(story, &label, &moved, &judgement)
+        .map_err(|error| match error {
+            WorkspaceError::App(nie_app::AppError::Story(_)) => ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: error.to_string(),
+                field: Some("label"),
+            },
+            other => other.into(),
+        })?;
+    Ok(Json(json!({
+        "story": {
+            "id": branch.id().as_uuid().to_string(),
+            "label": branch.label(),
+            "description": branch.description(),
+        },
+        "link": link_json(&link),
+    })))
+}
+
+async fn post_membership_remove(
+    State(app): State<AppState>,
+    axum::extract::Path((story_id, membership_id)): axum::extract::Path<(String, String)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let _story = story_id_from(&story_id)?;
+    let membership = membership_id_from(&membership_id)?;
+    let map = object(body)?;
+    let judgement = judgement_from(&map)?;
+    app.workspace().remove_membership(membership, &judgement)?;
+    Ok(Json(json!({ "removed": membership.as_uuid().to_string() })))
+}
+
+async fn post_membership_role(
+    State(app): State<AppState>,
+    axum::extract::Path((story_id, membership_id)): axum::extract::Path<(String, String)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let _story = story_id_from(&story_id)?;
+    let membership = membership_id_from(&membership_id)?;
+    let map = object(body)?;
+    let role = role_from(&map)?;
+    let judgement = judgement_from(&map)?;
+    let changed = app
+        .workspace()
+        .change_membership_role(membership, role, &judgement)?;
+    Ok(Json(json!({ "membership": membership_json(&changed) })))
 }
 
 // ---- handlers: continuity hypotheses (DEC-019) -----------------------------------------

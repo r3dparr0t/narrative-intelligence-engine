@@ -402,3 +402,68 @@ fn workspace_lists_and_creates_stories() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].story.id(), story.id());
 }
+
+#[test]
+fn membership_removed_and_role_changed_by_judgement_supersede_not_delete() {
+    let mut fx = Fx::new(&[("a.md", "# کاتب\nمتن\n"), ("b.md", "# قاب\nمتن\n")]);
+    let story = fx.app.create_story("کاتب", None, &judgement()).unwrap();
+    let first = fx
+        .app
+        .add_membership(
+            story.id(),
+            MembershipTarget::Document(fx.document("a.md")),
+            MembershipRole::Primary,
+            &judgement(),
+        )
+        .unwrap();
+    let second = fx
+        .app
+        .add_membership(
+            story.id(),
+            MembershipTarget::Document(fx.document("b.md")),
+            MembershipRole::Frame,
+            &judgement(),
+        )
+        .unwrap();
+
+    // Role change supersedes: a fresh membership, the old one kept.
+    let changed = fx
+        .app
+        .change_membership_role(second.id(), MembershipRole::Parallel, &judgement())
+        .unwrap();
+    assert_eq!(changed.role(), MembershipRole::Parallel);
+    assert_ne!(changed.id(), second.id());
+    // The same role again is refused, not recorded twice.
+    assert!(fx
+        .app
+        .change_membership_role(changed.id(), MembershipRole::Parallel, &judgement())
+        .is_err());
+
+    // Removal supersedes without a replacement; the row stays in history.
+    fx.app.remove_membership(first.id(), &judgement()).unwrap();
+    assert!(fx.app.remove_membership(first.id(), &judgement()).is_err());
+
+    let detail = fx.app.story_detail(story.id()).unwrap().unwrap();
+    let current: Vec<_> = detail
+        .memberships
+        .iter()
+        .filter(|m| !m.membership.is_superseded())
+        .collect();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].document_path.as_deref(), Some("b.md"));
+    assert_eq!(detail.memberships.len(), 3, "superseded rows are kept");
+    let kinds: Vec<&str> = detail
+        .judgements
+        .iter()
+        .map(|j| j.kind().as_str())
+        .collect();
+    assert!(kinds.contains(&"remove_membership"), "{kinds:?}");
+    assert!(kinds.contains(&"change_membership_role"), "{kinds:?}");
+    assert!(detail.judgements.iter().all(|j| j.decided_by() == "منوچهر"));
+
+    // The document picker lists live documents with paths.
+    let (documents, truncated) = fx.app.document_choices(500).unwrap();
+    assert!(!truncated);
+    let paths: Vec<&str> = documents.iter().map(|d| d.path.as_str()).collect();
+    assert_eq!(paths, ["a.md", "b.md"]);
+}

@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::StoreError;
 
 /// The schema version this build writes and understands (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// Version 1. Strict tables, foreign keys on, one live document per path, one revision per
 /// (document, hash). Blobs live outside the database, named by `content_hash`.
@@ -363,7 +363,8 @@ CREATE INDEX relation_candidate_judgement_candidate
 
 /// Bring the database to [`SCHEMA_VERSION`]. A database from a newer build is refused, and
 /// each migration runs in one transaction together with the version bump. Existing
-/// databases upgrade in place; migrations only add tables, never rewrite stored facts.
+/// databases upgrade in place; migrations add tables and, once (v8), widen a
+/// CHECK by rebuilding its table with every row copied — never rewriting stored facts.
 pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
     let found: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if found > SCHEMA_VERSION {
@@ -413,6 +414,32 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
         transaction.execute_batch(V7)?;
         transaction.execute_batch("PRAGMA user_version = 7;")?;
         transaction.commit()?;
+    }
+    if found < 8 {
+        // The judgement-kind CHECK widens (DEC-028), so the table is
+        // rebuilt and every row copied; foreign keys are off for the
+        // rebuild and checked before they go back on. No judgement is
+        // rewritten or lost — only the set of kinds it may name grows.
+        connection.pragma_update(None, "foreign_keys", false)?;
+        let rebuilt = (|| -> Result<(), StoreError> {
+            let transaction = connection.unchecked_transaction()?;
+            transaction.execute_batch(V8)?;
+            transaction.execute_batch("PRAGMA user_version = 8;")?;
+            transaction.commit()?;
+            let violations: i64 = connection.query_row(
+                "SELECT COUNT(*) FROM pragma_foreign_key_check",
+                [],
+                |row| row.get(0),
+            )?;
+            if violations > 0 {
+                return Err(StoreError::CorruptRow(format!(
+                    "schema v8 rebuild left {violations} foreign-key violations"
+                )));
+            }
+            Ok(())
+        })();
+        connection.pragma_update(None, "foreign_keys", true)?;
+        rebuilt?;
     }
     Ok(())
 }
@@ -522,4 +549,28 @@ CREATE TABLE embedding_chunk (
 ) STRICT;
 CREATE INDEX embedding_chunk_model ON embedding_chunk (model, document_id);
 CREATE INDEX embedding_chunk_document ON embedding_chunk (document_id, revision_id);
+";
+
+/// Version 8. Two more story judgement kinds (DEC-028): removing a
+/// membership and changing its role, both supersessions recorded like
+/// every other story write. The `story_judgement` table is rebuilt
+/// with the wider kind CHECK and every row copied verbatim.
+const V8: &str = "
+CREATE TABLE story_judgement_v8 (
+    judgement_id  TEXT PRIMARY KEY,
+    kind          TEXT NOT NULL CHECK (kind IN
+                      ('create_story', 'rename_story', 'add_membership', 'accept_candidate',
+                       'merge', 'unmerge', 'split', 'refine_membership',
+                       'remove_membership', 'change_membership_role')),
+    decided_by    TEXT NOT NULL,
+    reason        TEXT,
+    candidate_ref TEXT,
+    created_at    INTEGER NOT NULL
+) STRICT;
+INSERT INTO story_judgement_v8
+    (judgement_id, kind, decided_by, reason, candidate_ref, created_at)
+    SELECT judgement_id, kind, decided_by, reason, candidate_ref, created_at
+    FROM story_judgement;
+DROP TABLE story_judgement;
+ALTER TABLE story_judgement_v8 RENAME TO story_judgement;
 ";

@@ -32,6 +32,7 @@ Canonical design documents live here, in git. The Dropbox folder `Narrative-Inte
 | `decisions/DEC-025.md` | Proposed: semantic retrieval — separate embedding model, schema v7 chunk vectors, cosine search and hybrid reciprocal-rank fusion |
 | `decisions/DEC-026.md` | Proposed: scan preview — the ingest plan classified per path (new/changed/moved/unchanged/absent/unreadable), writing nothing |
 | `decisions/DEC-027.md` | Proposed: entity and motif search filters — accepted-only, active-revision evidence, AND with story/role, before the cap in every mode, hits annotated |
+| `decisions/DEC-028.md` | Proposed: story merge/split page UI — expandable detail, member add/remove/role, merge/unmerge/split with confirmations, decision history, schema v8 judgement kinds |
 | `reviews/` | Implementation reviews and their resolutions |
 | `SEARCH_DESIGN.md`, `ROADMAP.md` | Not yet in git. Copy them unchanged from the Dropbox folder |
 
