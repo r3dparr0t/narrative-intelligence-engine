@@ -105,6 +105,14 @@ recorded human judgement creates a story, membership, merge or split;
 co-occurrence and candidates never write these records directly, and rows are
 superseded, never deleted.
 
+Human judgement on continuity hypotheses is implemented (DEC-019, proposed):
+the pending queue lists each hypothesis with both documents, kind, basis,
+rank and rule; accepting records a named judgement and links the two
+`DocumentId`s without merging them, rejecting is remembered so the
+hypothesis does not resurface, and changing a decision supersedes the old
+judgement instead of editing it. Judgement writes are locked while a job
+runs; listing is not.
+
 ### 2.6 Discovery Engine
 
 Two complementary modes:

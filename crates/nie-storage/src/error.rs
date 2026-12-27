@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use nie_domain::{
-    BlockId, BlockTreeError, DocumentId, MembershipId, RevisionId, SourceRootId, StoryId,
-    StoryLinkId,
+    BlockId, BlockTreeError, DocumentId, HypothesisId, MembershipId, RevisionId, SourceRootId,
+    StoryId, StoryLinkId,
 };
 
 use crate::blob::BlobError;
@@ -89,6 +89,13 @@ pub enum StoreError {
     /// already superseded, a split that moves nothing or everything, ...).
     #[error("story operation refused: {0}")]
     InvalidStoryOperation(String),
+    /// A continuity hypothesis is not in the store.
+    #[error("continuity hypothesis {0} is not in the store")]
+    UnknownHypothesis(HypothesisId),
+    /// The continuity judgement does not fit the current records (the same
+    /// decision recorded twice, ...).
+    #[error("continuity judgement refused: {0}")]
+    InvalidContinuityOperation(String),
     /// A stored row could not be read back (corruption or a bug).
     #[error("corrupt row: {0}")]
     CorruptRow(String),

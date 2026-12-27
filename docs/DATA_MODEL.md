@@ -97,7 +97,7 @@ A `ContinuityHypothesis` is a candidate link between an earlier and a later docu
 - `review_state` (`unreviewed`, `accepted`, `rejected`, `needs_more_evidence`);
 - `provenance` (run and the rule that proposed it).
 
-A `DocumentContinuity` is the human judgement that accepts one. It links the two `DocumentId`s and never merges them. A rejection is stored as well and keeps the same hypothesis from resurfacing. Milestone 0 never produces `move_and_edit`, because no similarity measure is configured (DEC-002).
+A `DocumentContinuity` is the human judgement that accepts one. It links the two `DocumentId`s and never merges them. A rejection is stored as well and keeps the same hypothesis from resurfacing. Milestone 0 never produces `move_and_edit`, because no similarity measure is configured (DEC-002). Implemented (DEC-019, proposed) as schema v3: judgements live in `continuity_judgement` (decision, who, why, superseded judgement, when), the hypothesis row's `review_state` is the current decision, and the resurface key is the ordered document pair plus kind.
 
 ### 2.3 ParsedBlock
 

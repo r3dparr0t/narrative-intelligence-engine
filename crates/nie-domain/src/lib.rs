@@ -34,13 +34,14 @@ pub use block::{
     FrontmatterValue, ParsedDocument, UnparsedReason, WikiTarget,
 };
 pub use continuity::{
-    ContinuityBasis, ContinuityError, ContinuityHypothesis, ContinuityKind, ContinuityRank,
-    ReviewState,
+    ContinuityBasis, ContinuityDecision, ContinuityError, ContinuityHypothesis,
+    ContinuityJudgement, ContinuityKind, ContinuityRank, ReviewState,
 };
 pub use evidence::{EvidenceError, EvidenceFragments};
 pub use hash::{ContentHash, ContentHasher, HashAlgo};
 pub use ids::{
-    BlockId, DocumentId, JudgementId, MembershipId, RevisionId, SourceRootId, StoryId, StoryLinkId,
+    BlockId, DocumentId, HypothesisId, JudgementId, MembershipId, RevisionId, SourceRootId,
+    StoryId, StoryLinkId,
 };
 pub use offset_map::{Fidelity, MappedSource, OffsetMap, OffsetMapError, SegmentSpec};
 pub use source::{DecodeError, DecodeFailure, DecodedSource, RawSource};

@@ -9,7 +9,11 @@ use crate::app::{App, AppConfig, AppError};
 use crate::jobs::{JobController, JobError, JobStatus};
 use crate::search::{build_index, current_key, run, IndexKey};
 use crate::story::{HumanJudgement, StoryView};
-use nie_domain::{MembershipRole, MembershipTarget, Story, StoryId, StoryMembership};
+use nie_domain::{
+    ContinuityJudgement, HypothesisId, MembershipRole, MembershipTarget, ReviewState, Story,
+    StoryId, StoryMembership,
+};
+use nie_storage::HypothesisRecord;
 use crate::settings::{load_or_default, save_settings, Language, Settings, SettingsError};
 
 /// Why a workspace request was refused.
@@ -279,16 +283,17 @@ impl Workspace {
         Ok(self.lock().app.stories()?)
     }
 
-    /// Story writes are locked while a job runs: membership targets name
-    /// documents and blocks an ingest may be replacing, and the lock keeps
-    /// the judgement about the state the human actually saw.
-    fn story_write<T>(
+    /// Judgement writes are locked while a job runs: story membership
+    /// targets and continuity hypotheses name documents and blocks an
+    /// ingest may be replacing or re-proposing, and the lock keeps the
+    /// judgement about the state the human actually saw.
+    fn judgement_write<T>(
         &self,
         apply: impl FnOnce(&mut App) -> Result<T, AppError>,
     ) -> Result<T, WorkspaceError> {
         let mut state = self.lock();
         if self.jobs.is_busy() {
-            return Err(WorkspaceError::Locked { what: "stories" });
+            return Err(WorkspaceError::Locked { what: "judgements" });
         }
         Ok(apply(&mut state.app)?)
     }
@@ -300,7 +305,7 @@ impl Workspace {
         description: Option<String>,
         judgement: &HumanJudgement,
     ) -> Result<Story, WorkspaceError> {
-        self.story_write(|app| app.create_story(label, description, judgement))
+        self.judgement_write(|app| app.create_story(label, description, judgement))
     }
 
     /// Rename a story; the identity does not move (ST1).
@@ -310,7 +315,7 @@ impl Workspace {
         label: &str,
         judgement: &HumanJudgement,
     ) -> Result<Story, WorkspaceError> {
-        self.story_write(|app| app.rename_story(story, label, judgement))
+        self.judgement_write(|app| app.rename_story(story, label, judgement))
     }
 
     /// Add a membership by a recorded judgement.
@@ -321,7 +326,44 @@ impl Workspace {
         role: MembershipRole,
         judgement: &HumanJudgement,
     ) -> Result<StoryMembership, WorkspaceError> {
-        self.story_write(|app| app.add_membership(story, target, role, judgement))
+        self.judgement_write(|app| app.add_membership(story, target, role, judgement))
+    }
+
+    /// Continuity hypotheses of the active vault with judging context
+    /// (DEC-019). Read-only, so it answers while a job runs, like search;
+    /// during a job it shows the state as of the last finished ingest.
+    pub fn hypotheses(
+        &self,
+        state: Option<ReviewState>,
+    ) -> Result<Vec<HypothesisRecord>, WorkspaceError> {
+        let state_guard = self.lock();
+        let vault = state_guard
+            .settings
+            .active_vault
+            .ok_or(WorkspaceError::NoActiveVault)?;
+        Ok(state_guard.app.hypotheses(vault, state)?)
+    }
+
+    /// Accept a continuity hypothesis by a recorded judgement: the ids are
+    /// linked, never merged (I8, I10). Locked while a job runs, like story
+    /// writes — the judgement is about the state the human actually saw, and
+    /// an ingest may be proposing new hypotheses meanwhile.
+    pub fn accept_hypothesis(
+        &self,
+        hypothesis: HypothesisId,
+        judgement: &HumanJudgement,
+    ) -> Result<ContinuityJudgement, WorkspaceError> {
+        self.judgement_write(|app| app.accept_hypothesis(hypothesis, judgement))
+    }
+
+    /// Reject a continuity hypothesis by a recorded judgement: it does not
+    /// resurface on later scans. Locked while a job runs, like accepting.
+    pub fn reject_hypothesis(
+        &self,
+        hypothesis: HypothesisId,
+        judgement: &HumanJudgement,
+    ) -> Result<ContinuityJudgement, WorkspaceError> {
+        self.judgement_write(|app| app.reject_hypothesis(hypothesis, judgement))
     }
 
     /// A story's memberships; superseded ones only when asked.

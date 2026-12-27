@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::StoreError;
 
 /// The schema version this build writes and understands (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Version 1. Strict tables, foreign keys on, one live document per path, one revision per
 /// (document, hash). Blobs live outside the database, named by `content_hash`.
@@ -159,6 +159,26 @@ CREATE TABLE story_link (
 CREATE INDEX story_link_stories ON story_link (story_a, story_b);
 ";
 
+/// Version 3. The continuity judgement record (DEC-019): who accepted or
+/// rejected a continuity hypothesis, when, why, and which earlier judgement
+/// it superseded when the decision changed. Judgements are never edited or
+/// deleted; the hypothesis row's `review_state` is the current decision, this
+/// table is its history. It sits beside `story_judgement` with the same
+/// shape rather than replacing it, so story tables are untouched.
+const V3: &str = "
+CREATE TABLE continuity_judgement (
+    judgement_id            TEXT PRIMARY KEY,
+    hypothesis_id           INTEGER NOT NULL REFERENCES continuity_hypothesis (hypothesis_id),
+    decision                TEXT NOT NULL CHECK (decision IN ('accept', 'reject')),
+    decided_by              TEXT NOT NULL,
+    reason                  TEXT,
+    supersedes_judgement_id TEXT REFERENCES continuity_judgement (judgement_id),
+    created_at              INTEGER NOT NULL
+) STRICT;
+CREATE INDEX continuity_judgement_hypothesis
+    ON continuity_judgement (hypothesis_id, created_at);
+";
+
 /// Bring the database to [`SCHEMA_VERSION`]. A database from a newer build is refused, and
 /// each migration runs in one transaction together with the version bump. Existing
 /// databases upgrade in place; migrations only add tables, never rewrite stored facts.
@@ -180,6 +200,12 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
         let transaction = connection.unchecked_transaction()?;
         transaction.execute_batch(V2)?;
         transaction.execute_batch("PRAGMA user_version = 2;")?;
+        transaction.commit()?;
+    }
+    if found < 3 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(V3)?;
+        transaction.execute_batch("PRAGMA user_version = 3;")?;
         transaction.commit()?;
     }
     Ok(())

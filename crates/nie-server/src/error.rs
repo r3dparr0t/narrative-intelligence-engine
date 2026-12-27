@@ -83,6 +83,12 @@ impl From<WorkspaceError> for ApiError {
             WorkspaceError::App(AppError::Store(StoreError::InvalidStoryOperation(_))) => {
                 Self::new(StatusCode::CONFLICT, "story_conflict", message)
             }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownHypothesis(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_hypothesis", message)
+            }
+            WorkspaceError::App(AppError::Store(
+                StoreError::InvalidContinuityOperation(_),
+            )) => Self::new(StatusCode::CONFLICT, "hypothesis_conflict", message),
             WorkspaceError::App(_) => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message),
             WorkspaceError::Job(JobError::AlreadyRunning) => {
                 Self::new(StatusCode::CONFLICT, "already_running", message)

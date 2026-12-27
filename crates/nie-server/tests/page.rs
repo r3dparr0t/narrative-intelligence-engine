@@ -93,6 +93,7 @@ fn the_page_uses_the_api_endpoints_it_must() {
         "/api/job/stop",
         "/api/search",
         "/api/stories",
+        "/api/hypotheses",
     ] {
         assert!(PAGE.contains(endpoint), "the page never calls {endpoint}");
     }
@@ -162,4 +163,30 @@ fn the_page_has_a_stories_section() {
         );
     }
     assert!(PAGE.contains("/api/stories"), "the page never asks for stories");
+}
+
+#[test]
+fn the_page_has_a_continuity_review_section() {
+    for id in ["review-card", "hypotheses-list", "hypotheses-status"] {
+        assert!(
+            PAGE.contains(&format!("id=\"{id}\"")),
+            "the page has no #{id}"
+        );
+    }
+    // Accept and reject are both offered, with an optional reason, and the
+    // buttons are disabled while a job runs (the server refuses too).
+    assert!(
+        PAGE.contains("/api/hypotheses"),
+        "the page never asks for hypotheses"
+    );
+    assert!(PAGE.contains("hypothesis_accept"), "no accept label");
+    assert!(PAGE.contains("hypothesis_reject"), "no reject label");
+    assert!(
+        PAGE.contains("hypothesis_reason_placeholder"),
+        "no reason field"
+    );
+    assert!(
+        PAGE.contains("hypothesis-decide"),
+        "review controls are not lockable"
+    );
 }

@@ -10,6 +10,7 @@
 
 mod app;
 mod clock;
+mod continuity;
 mod ids;
 mod jobs;
 mod search;
@@ -28,12 +29,15 @@ pub use settings::{
 pub use story::{HumanJudgement, StoryCandidate, StoryView};
 pub use workspace::{Workspace, WorkspaceError};
 
-// Re-exported so the web layer can name story records without depending on the domain crate.
+// Re-exported so the web layer can name story and continuity records without
+// depending on the domain crate.
 pub use nie_domain::{
-    BlockId, DocumentId, JudgementId, MembershipId, MembershipRole, MembershipTarget, Story,
-    StoryId, StoryLink, StoryLinkId, StoryLinkKind, StoryMembership,
+    BlockId, ContinuityBasis, ContinuityDecision, ContinuityJudgement, ContinuityKind,
+    ContinuityRank, DocumentId, DocumentLifecycle, HypothesisId, JudgementId, MembershipId,
+    MembershipRole, MembershipTarget, ReviewState, Story, StoryId, StoryLink, StoryLinkId,
+    StoryLinkKind, StoryMembership,
 };
-pub use nie_storage::{StoreError, StoredBlock};
+pub use nie_storage::{HypothesisDocument, HypothesisRecord, StoreError, StoredBlock};
 
 // Re-exported so the web layer can name the job's phases without depending on the ingest crate.
 pub use nie_ingest::Phase;

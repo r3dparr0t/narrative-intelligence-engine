@@ -1,4 +1,4 @@
-use crate::{DocumentId, RevisionId};
+use crate::{DocumentId, HypothesisId, JudgementId, RevisionId};
 
 /// What kind of continuity is hypothesized between an earlier and a later document
 /// (DEC-001, DEC-002).
@@ -50,6 +50,184 @@ pub enum ReviewState {
     NeedsMoreEvidence,
 }
 
+impl ReviewState {
+    /// Stable text for persistence and the API.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReviewState::Unreviewed => "unreviewed",
+            ReviewState::Accepted => "accepted",
+            ReviewState::Rejected => "rejected",
+            ReviewState::NeedsMoreEvidence => "needs_more_evidence",
+        }
+    }
+
+    /// Inverse of [`ReviewState::as_str`].
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "unreviewed" => ReviewState::Unreviewed,
+            "accepted" => ReviewState::Accepted,
+            "rejected" => ReviewState::Rejected,
+            "needs_more_evidence" => ReviewState::NeedsMoreEvidence,
+            _ => return None,
+        })
+    }
+}
+
+impl ContinuityKind {
+    /// Stable text for persistence and the API.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ContinuityKind::Rename => "rename",
+            ContinuityKind::Revival => "revival",
+            ContinuityKind::PathReuse => "path_reuse",
+            ContinuityKind::MoveAndEdit => "move_and_edit",
+        }
+    }
+
+    /// Inverse of [`ContinuityKind::as_str`].
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "rename" => ContinuityKind::Rename,
+            "revival" => ContinuityKind::Revival,
+            "path_reuse" => ContinuityKind::PathReuse,
+            "move_and_edit" => ContinuityKind::MoveAndEdit,
+            _ => return None,
+        })
+    }
+}
+
+impl ContinuityRank {
+    /// Stable text for persistence and the API.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ContinuityRank::Low => "low",
+            ContinuityRank::Medium => "medium",
+            ContinuityRank::High => "high",
+        }
+    }
+
+    /// Inverse of [`ContinuityRank::as_str`].
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "low" => ContinuityRank::Low,
+            "medium" => ContinuityRank::Medium,
+            "high" => ContinuityRank::High,
+            _ => return None,
+        })
+    }
+}
+
+/// A human's decision on a continuity hypothesis (DEC-019). Accepting links
+/// the two document ids without merging them; rejecting is remembered so the
+/// hypothesis does not resurface (I8, I10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ContinuityDecision {
+    /// The later document continues the earlier one; the ids are linked.
+    Accept,
+    /// The later document does not continue the earlier one.
+    Reject,
+}
+
+impl ContinuityDecision {
+    /// Stable text for persistence and the API.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ContinuityDecision::Accept => "accept",
+            ContinuityDecision::Reject => "reject",
+        }
+    }
+
+    /// Inverse of [`ContinuityDecision::as_str`].
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "accept" => ContinuityDecision::Accept,
+            "reject" => ContinuityDecision::Reject,
+            _ => return None,
+        })
+    }
+
+    /// The review state this decision leaves the hypothesis in.
+    pub fn review_state(self) -> ReviewState {
+        match self {
+            ContinuityDecision::Accept => ReviewState::Accepted,
+            ContinuityDecision::Reject => ReviewState::Rejected,
+        }
+    }
+}
+
+/// One recorded human judgement on a continuity hypothesis: who decided,
+/// when, why, and which earlier judgement it superseded when the human
+/// changed their mind. Judgements are never edited or deleted; a changed
+/// decision is a new judgement superseding the old (DEC-019). It sits beside
+/// the story judgement record (DEC-018) with the same shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContinuityJudgement {
+    id: JudgementId,
+    hypothesis_id: HypothesisId,
+    decision: ContinuityDecision,
+    decided_by: String,
+    reason: Option<String>,
+    supersedes: Option<JudgementId>,
+    created_at_ms: i64,
+}
+
+impl ContinuityJudgement {
+    /// Record a decision. The human must be named; an anonymous decision is
+    /// not a judgement.
+    pub fn new(
+        id: JudgementId,
+        hypothesis_id: HypothesisId,
+        decision: ContinuityDecision,
+        decided_by: impl Into<String>,
+        reason: Option<String>,
+        supersedes: Option<JudgementId>,
+        now_ms: i64,
+    ) -> Result<Self, ContinuityError> {
+        let decided_by = decided_by.into();
+        if decided_by.trim().is_empty() {
+            return Err(ContinuityError::AnonymousJudgement);
+        }
+        Ok(Self {
+            id,
+            hypothesis_id,
+            decision,
+            decided_by,
+            reason,
+            supersedes,
+            created_at_ms: now_ms,
+        })
+    }
+
+    /// The judgement's identity.
+    pub fn id(&self) -> JudgementId {
+        self.id
+    }
+    /// The hypothesis it decided.
+    pub fn hypothesis_id(&self) -> HypothesisId {
+        self.hypothesis_id
+    }
+    /// Accept or reject.
+    pub fn decision(&self) -> ContinuityDecision {
+        self.decision
+    }
+    /// Who decided.
+    pub fn decided_by(&self) -> &str {
+        &self.decided_by
+    }
+    /// Why, when the human said.
+    pub fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
+    /// The earlier judgement this one superseded, when the decision changed.
+    pub fn supersedes(&self) -> Option<JudgementId> {
+        self.supersedes
+    }
+    /// When it was decided (Unix ms).
+    pub fn created_at_ms(&self) -> i64 {
+        self.created_at_ms
+    }
+}
+
 /// A candidate link between an earlier and a later document. It never changes identity;
 /// only a recorded human judgement links two `DocumentId`s (DEC-001).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +253,9 @@ pub enum ContinuityError {
     /// The basis set does not fit the kind (see DEC-001 generation table).
     #[error("basis does not fit kind {0:?}")]
     BasisKindMismatch(ContinuityKind),
+    /// A judgement needs a named human; an anonymous decision is not a judgement.
+    #[error("a judgement must name who decided")]
+    AnonymousJudgement,
 }
 
 impl ContinuityHypothesis {

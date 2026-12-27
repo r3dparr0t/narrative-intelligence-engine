@@ -769,3 +769,125 @@ async fn stories_can_be_created_listed_and_given_members() {
     assert_eq!(stories[0]["memberships"].as_array().unwrap().len(), 1);
     assert_eq!(stories[0]["merged_with"], json!([]));
 }
+
+// ---- continuity hypotheses (DEC-019) --------------------------------------------------
+
+#[tokio::test]
+async fn hypotheses_can_be_listed_accepted_and_rejected() {
+    let fx = Fx::new();
+    // No vault yet: the same refusal as search.
+    let (status, body) = fx.call("GET", "/api/hypotheses", None).await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::CONFLICT, "no_vault")
+    );
+
+    // Ingest a note, delete it, ingest, bring the same bytes back, ingest:
+    // a new document plus one pending revival hypothesis (DEC-001).
+    let vault = fx.base.join("vault-continuity");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(vault.join("کاتب.md"), "# کاتب\nمتن داستان\n").unwrap();
+    fx.call(
+        "PUT",
+        "/api/vault",
+        Some(json!({"path": vault.to_str().unwrap()})),
+    )
+    .await;
+    for step in 0..3 {
+        fx.call("POST", "/api/job/start", None).await;
+        assert!(fx.ws.jobs().wait_idle(Duration::from_secs(30)));
+        match step {
+            0 => fs::remove_file(vault.join("کاتب.md")).unwrap(),
+            1 => fs::write(vault.join("کاتب.md"), "# کاتب\nمتن داستان\n").unwrap(),
+            _ => {}
+        }
+    }
+
+    let (status, body) = fx.call("GET", "/api/hypotheses", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let hypotheses = body["hypotheses"].as_array().unwrap();
+    assert_eq!(hypotheses.len(), 1);
+    let hypothesis = &hypotheses[0];
+    assert_eq!(hypothesis["kind"], "revival");
+    assert_eq!(hypothesis["review_state"], "unreviewed");
+    assert_eq!(hypothesis["from"]["path"], "کاتب.md");
+    assert_eq!(hypothesis["from"]["state"], "tombstoned");
+    assert_eq!(hypothesis["to"]["path"], "کاتب.md");
+    assert_eq!(hypothesis["to"]["state"], "live");
+    assert_ne!(
+        hypothesis["from"]["document_id"],
+        hypothesis["to"]["document_id"]
+    );
+    let id = hypothesis["id"].as_i64().unwrap();
+
+    // An explicitly empty decided_by is invalid, never silently replaced.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/hypotheses/{id}/accept"),
+            Some(json!({"decided_by": "  "})),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+
+    // Accept with a named judgement; the pending queue empties.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/hypotheses/{id}/accept"),
+            Some(json!({"decided_by": "منوچهر", "reason": "خودش است"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["judgement"]["decision"], "accept");
+    assert_eq!(body["judgement"]["decided_by"], "منوچهر");
+    let (_, body) = fx.call("GET", "/api/hypotheses", None).await;
+    assert_eq!(body["hypotheses"], json!([]));
+
+    // The same decision again conflicts; changing it supersedes.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/hypotheses/{id}/accept"),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::CONFLICT, "hypothesis_conflict")
+    );
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/hypotheses/{id}/reject"),
+            Some(json!({"reason": "نه، دیگری است"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["judgement"]["decision"], "reject");
+    assert_eq!(body["judgement"]["decided_by"], "author");
+    assert!(body["judgement"]["supersedes"].is_string());
+
+    // state=all shows the history; unknown ids and states are named.
+    let (status, body) = fx.call("GET", "/api/hypotheses?state=all", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let hypotheses = body["hypotheses"].as_array().unwrap();
+    assert_eq!(hypotheses.len(), 1);
+    assert_eq!(hypotheses[0]["review_state"], "rejected");
+    assert_eq!(hypotheses[0]["judgements"].as_array().unwrap().len(), 2);
+    let (status, body) = fx
+        .call("POST", "/api/hypotheses/9999/accept", Some(json!({})))
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_hypothesis")
+    );
+    let (status, body) = fx.call("GET", "/api/hypotheses?state=maybe", None).await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+}

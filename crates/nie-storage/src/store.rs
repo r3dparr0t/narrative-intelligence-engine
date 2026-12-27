@@ -94,6 +94,8 @@ pub struct StoredObservation {
 /// A stored continuity hypothesis.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredHypothesis {
+    /// Its stored identity.
+    pub id: nie_domain::HypothesisId,
     /// The scan that proposed it.
     pub scan_id: i64,
     /// The hypothesis, with its stored review state.
@@ -102,11 +104,11 @@ pub struct StoredHypothesis {
 
 // ---- small helpers ----------------------------------------------------------------------
 
-fn corrupt(message: impl Into<String>) -> StoreError {
+pub(crate) fn corrupt(message: impl Into<String>) -> StoreError {
     StoreError::CorruptRow(message.into())
 }
 
-fn doc_text(id: DocumentId) -> String {
+pub(crate) fn doc_text(id: DocumentId) -> String {
     id.as_uuid().to_string()
 }
 
@@ -114,19 +116,19 @@ fn rev_text(id: RevisionId) -> String {
     id.as_uuid().to_string()
 }
 
-fn doc_from(text: &str) -> Result<DocumentId, StoreError> {
+pub(crate) fn doc_from(text: &str) -> Result<DocumentId, StoreError> {
     Uuid::parse_str(text)
         .map(DocumentId::from_uuid)
         .map_err(|_| corrupt(format!("`{text}` is not a document id")))
 }
 
-fn rev_from(text: &str) -> Result<RevisionId, StoreError> {
+pub(crate) fn rev_from(text: &str) -> Result<RevisionId, StoreError> {
     Uuid::parse_str(text)
         .map(RevisionId::from_uuid)
         .map_err(|_| corrupt(format!("`{text}` is not a revision id")))
 }
 
-fn path_from(text: &str) -> Result<VaultPath, StoreError> {
+pub(crate) fn path_from(text: &str) -> Result<VaultPath, StoreError> {
     VaultPath::new(text).map_err(|e| corrupt(format!("stored path `{text}` is invalid: {e}")))
 }
 
@@ -181,7 +183,7 @@ fn resolve_for_creation(path: &Path) -> Result<PathBuf, StoreError> {
     Ok(resolved)
 }
 
-fn kind_text(kind: ContinuityKind) -> &'static str {
+pub(crate) fn kind_text(kind: ContinuityKind) -> &'static str {
     match kind {
         ContinuityKind::Rename => "rename",
         ContinuityKind::Revival => "revival",
@@ -190,7 +192,7 @@ fn kind_text(kind: ContinuityKind) -> &'static str {
     }
 }
 
-fn kind_from(text: &str) -> Result<ContinuityKind, StoreError> {
+pub(crate) fn kind_from(text: &str) -> Result<ContinuityKind, StoreError> {
     Ok(match text {
         "rename" => ContinuityKind::Rename,
         "revival" => ContinuityKind::Revival,
@@ -200,7 +202,7 @@ fn kind_from(text: &str) -> Result<ContinuityKind, StoreError> {
     })
 }
 
-fn rank_text(rank: ContinuityRank) -> &'static str {
+pub(crate) fn rank_text(rank: ContinuityRank) -> &'static str {
     match rank {
         ContinuityRank::Low => "low",
         ContinuityRank::Medium => "medium",
@@ -208,7 +210,7 @@ fn rank_text(rank: ContinuityRank) -> &'static str {
     }
 }
 
-fn rank_from(text: &str) -> Result<ContinuityRank, StoreError> {
+pub(crate) fn rank_from(text: &str) -> Result<ContinuityRank, StoreError> {
     Ok(match text {
         "low" => ContinuityRank::Low,
         "medium" => ContinuityRank::Medium,
@@ -217,7 +219,7 @@ fn rank_from(text: &str) -> Result<ContinuityRank, StoreError> {
     })
 }
 
-fn review_text(state: ReviewState) -> &'static str {
+pub(crate) fn review_text(state: ReviewState) -> &'static str {
     match state {
         ReviewState::Unreviewed => "unreviewed",
         ReviewState::Accepted => "accepted",
@@ -226,7 +228,7 @@ fn review_text(state: ReviewState) -> &'static str {
     }
 }
 
-fn review_from(text: &str) -> Result<ReviewState, StoreError> {
+pub(crate) fn review_from(text: &str) -> Result<ReviewState, StoreError> {
     Ok(match text {
         "unreviewed" => ReviewState::Unreviewed,
         "accepted" => ReviewState::Accepted,
@@ -236,7 +238,7 @@ fn review_from(text: &str) -> Result<ReviewState, StoreError> {
     })
 }
 
-fn basis_json(basis: &[ContinuityBasis]) -> String {
+pub(crate) fn basis_json(basis: &[ContinuityBasis]) -> String {
     let items: Vec<serde_json::Value> = basis
         .iter()
         .map(|b| match b {
@@ -250,7 +252,7 @@ fn basis_json(basis: &[ContinuityBasis]) -> String {
     serde_json::Value::Array(items).to_string()
 }
 
-fn basis_from(text: &str) -> Result<Vec<ContinuityBasis>, StoreError> {
+pub(crate) fn basis_from(text: &str) -> Result<Vec<ContinuityBasis>, StoreError> {
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|e| corrupt(format!("basis is not JSON: {e}")))?;
     let items = value.as_array().ok_or_else(|| corrupt("basis is not an array"))?;
@@ -672,9 +674,15 @@ impl Store {
             )?;
         }
         for hypothesis in &commit.hypotheses {
+            // A hypothesis is remembered by its resurface key — the ordered
+            // document pair and the kind (the table's UNIQUE). Re-proposing
+            // the same key on a later scan changes nothing: a pending
+            // hypothesis stays pending once, and a judged one keeps its
+            // decision instead of resurfacing as unreviewed (I8, I10).
             tx.execute(
                 "INSERT INTO continuity_hypothesis (scan_id, from_document_id, to_document_id, kind, basis_json, rank, review_state, rule, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT (from_document_id, to_document_id, kind) DO NOTHING",
                 params![
                     scan_id,
                     doc_text(hypothesis.from()),
@@ -948,24 +956,25 @@ impl Store {
     /// Every stored continuity hypothesis, oldest first.
     pub fn hypotheses(&self) -> Result<Vec<StoredHypothesis>, StoreError> {
         let mut statement = self.connection.prepare(
-            "SELECT scan_id, from_document_id, to_document_id, kind, basis_json, rank, review_state, rule
+            "SELECT hypothesis_id, scan_id, from_document_id, to_document_id, kind, basis_json, rank, review_state, rule
              FROM continuity_hypothesis ORDER BY hypothesis_id",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
+                row.get::<_, i64>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (scan_id, from, to, kind, basis, rank, review, rule) = row?;
+            let (id, scan_id, from, to, kind, basis, rank, review, rule) = row?;
             let hypothesis = ContinuityHypothesis::new(
                 doc_from(&from)?,
                 doc_from(&to)?,
@@ -976,7 +985,13 @@ impl Store {
             )
             .map_err(|e| corrupt(format!("stored hypothesis is invalid: {e}")))?
             .with_review_state(review_from(&review)?);
-            out.push(StoredHypothesis { scan_id, hypothesis });
+            let id = nie_domain::HypothesisId::from_stored(id)
+                .ok_or_else(|| corrupt(format!("`{id}` is not a hypothesis id")))?;
+            out.push(StoredHypothesis {
+                id,
+                scan_id,
+                hypothesis,
+            });
         }
         Ok(out)
     }

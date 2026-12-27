@@ -39,6 +39,9 @@
   #stories-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .4rem; }
   #stories-list .story-label { font-weight: 600; }
   #stories-list .story-meta { font-size: .88em; opacity: .75; }
+  #hypotheses-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .8rem; }
+  #hypotheses-list .hypothesis-kind { font-weight: 600; }
+  #hypotheses-list .hypothesis-meta { font-size: .88em; opacity: .75; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -100,6 +103,13 @@
     </div>
     <p id="stories-status" class="muted" aria-live="polite"></p>
     <ul id="stories-list"></ul>
+  </section>
+
+  <section id="review-card">
+    <h2 data-i18n="review">Review</h2>
+    <p class="muted" data-i18n="review_hint"></p>
+    <p id="hypotheses-status" class="muted" aria-live="polite"></p>
+    <ul id="hypotheses-list"></ul>
   </section>
 
   <section id="settings-panel" hidden>
@@ -273,7 +283,31 @@ const CATALOGS = {
     "error_unknown_story": "That story does not exist.",
     "error_unknown_document": "That note does not exist.",
     "error_unknown_block": "That block does not exist.",
-    "error_story_conflict": "That story change does not fit the current records."
+    "error_story_conflict": "That story change does not fit the current records.",
+    "error_unknown_hypothesis": "That hypothesis does not exist.",
+    "error_hypothesis_conflict": "That hypothesis is already decided that way.",
+    "review": "Review",
+    "review_hint": "Notes that may continue an earlier, deleted note. Accepting links the two without merging them; rejecting is remembered and will not be asked again.",
+    "review_empty": "Nothing is waiting for your decision.",
+    "hypothesis_revival": "A deleted note may have come back",
+    "hypothesis_path_reuse": "A deleted note's path was reused",
+    "hypothesis_move_and_edit": "A note may have moved and changed",
+    "hypothesis_rename": "A note may have been renamed",
+    "hypothesis_earlier": "Earlier",
+    "hypothesis_later": "Later",
+    "document_tombstoned": "deleted",
+    "document_live": "present",
+    "hypothesis_basis": "Basis: {basis}",
+    "basis_path": "same path",
+    "basis_hash": "same content as an earlier version",
+    "basis_similarity": "similar content",
+    "hypothesis_rank": "signal: {rank}",
+    "rank_high": "strong",
+    "rank_medium": "moderate",
+    "rank_low": "weak",
+    "hypothesis_accept": "Accept: same note",
+    "hypothesis_reject": "Reject: different note",
+    "hypothesis_reason_placeholder": "Why? (optional)"
   },
   fa: {
     "title": "NIE — موتور هوش روایی",
@@ -371,7 +405,31 @@ const CATALOGS = {
     "error_unknown_story": "چنین داستانی وجود ندارد.",
     "error_unknown_document": "چنین یادداشتی وجود ندارد.",
     "error_unknown_block": "چنین بلوکی وجود ندارد.",
-    "error_story_conflict": "این تغییر با ثبت‌های فعلی داستان نمی‌خواند."
+    "error_story_conflict": "این تغییر با ثبت‌های فعلی داستان نمی‌خواند.",
+    "error_unknown_hypothesis": "چنین فرضیه‌ای وجود ندارد.",
+    "error_hypothesis_conflict": "این فرضیه از پیش همین‌طور تصمیم گرفته شده است.",
+    "review": "بازبینی",
+    "review_hint": "یادداشت‌هایی که شاید ادامهٔ یادداشت حذف‌شدهٔ پیشین باشند. پذیرفتن، این دو را به هم پیوند می‌دهد بی‌آنکه یکی‌شان کند؛ رد کردن به یاد می‌ماند و دوباره پرسیده نمی‌شود.",
+    "review_empty": "چیزی منتظر تصمیم شما نیست.",
+    "hypothesis_revival": "شاید یادداشت حذف‌شده‌ای برگشته باشد",
+    "hypothesis_path_reuse": "نشانی یادداشت حذف‌شده‌ای دوباره به کار رفته است",
+    "hypothesis_move_and_edit": "شاید یادداشتی جابه‌جا و ویرایش شده باشد",
+    "hypothesis_rename": "شاید نام یادداشتی عوض شده باشد",
+    "hypothesis_earlier": "پیشین",
+    "hypothesis_later": "پس‌ازآن",
+    "document_tombstoned": "حذف‌شده",
+    "document_live": "موجود",
+    "hypothesis_basis": "مبنا: {basis}",
+    "basis_path": "همان نشانی",
+    "basis_hash": "همان محتوای نسخهٔ پیشین",
+    "basis_similarity": "محتوای همانند",
+    "hypothesis_rank": "نشانه: {rank}",
+    "rank_high": "قوی",
+    "rank_medium": "میانه",
+    "rank_low": "ضعیف",
+    "hypothesis_accept": "بپذیر: همان یادداشت است",
+    "hypothesis_reject": "رد کن: یادداشت دیگری است",
+    "hypothesis_reason_placeholder": "چرا؟ (اختیاری)"
   }
 };
 let lang = "en";
@@ -381,6 +439,7 @@ let vaultMissing = false;  // the active vault folder has disappeared (UI-9, ite
 let folderHere = null;     // folder browser: {path, parent, home, folders}
 let searchAnswer = null;   // last /api/search answer, kept across language switches
 let storiesAnswer = null;  // last /api/stories answer, kept across language switches
+let hypothesesAnswer = null;  // last /api/hypotheses answer (the pending queue)
 
 const $ = (id) => document.getElementById(id);
 const t = (key, vars) => {
@@ -444,6 +503,7 @@ function applyLanguage(next) {
   render();
   renderSearch();
   renderStories();
+  renderHypotheses();
 }
 
 // ---- rendering ---------------------------------------------------------------
@@ -486,6 +546,7 @@ function render() {
       : t("outcome_failed", { message: outcome.message });
   $("search-button").disabled = !state.vault;
   $("story-create-button").disabled = locked;
+  document.querySelectorAll(".hypothesis-decide").forEach((el) => { el.disabled = locked; });
   $("start-button").disabled = jobActive() || !state.vault;
   $("pause-button").disabled = job.state !== "running";
   $("resume-button").disabled = job.state !== "paused";
@@ -556,7 +617,9 @@ function renderOllama() {
 }
 // ---- loading and polling ------------------------------------------------------
 async function loadState() {
+  const wasActive = jobActive();
   state = await api("GET", "/api/state");
+  if (wasActive && !jobActive()) loadHypotheses().catch(showError);
   const wanted = state.settings.language || browserLanguage();
   if (wanted !== lang) applyLanguage(wanted); else render();
 }
@@ -802,6 +865,84 @@ $("story-label-input").addEventListener("keydown", (event) => {
   if (event.key === "Enter") act(createStory);
 });
 
+// ---- continuity review (DEC-019) ---------------------------------------------------
+// The pending queue: hypotheses identity matching proposed and no human has
+// decided. Accept links the two notes without merging them; reject is
+// remembered. Buttons are disabled while a job runs (the server refuses too).
+function hypothesisLine(labelKey, document_) {
+  const line = document.createElement("div");
+  line.appendChild(document.createTextNode(t(labelKey) + ": "));
+  const path = document.createElement("span");
+  path.className = "ltr";
+  path.dir = "ltr";
+  path.textContent = document_.path;
+  line.appendChild(path);
+  const meta = document.createElement("span");
+  meta.className = "hypothesis-meta";
+  meta.textContent = " · " + t("document_" + document_.state);
+  line.appendChild(meta);
+  return line;
+}
+function renderHypotheses() {
+  const list = $("hypotheses-list");
+  list.innerHTML = "";
+  if (!hypothesesAnswer) return;
+  const hypotheses = hypothesesAnswer.hypotheses;
+  $("hypotheses-status").textContent = hypotheses.length === 0 ? t("review_empty") : "";
+  for (const hypothesis of hypotheses) {
+    const li = document.createElement("li");
+    const kind = document.createElement("div");
+    kind.className = "hypothesis-kind";
+    kind.textContent = t("hypothesis_" + hypothesis.kind);
+    li.appendChild(kind);
+    li.appendChild(hypothesisLine("hypothesis_earlier", hypothesis.from));
+    li.appendChild(hypothesisLine("hypothesis_later", hypothesis.to));
+    const meta = document.createElement("div");
+    meta.className = "hypothesis-meta";
+    const basis = hypothesis.basis.map((item) => t("basis_" + item.kind)).join(lang === "fa" ? "، " : ", ");
+    meta.textContent = t("hypothesis_basis", { basis }) + " · " +
+      t("hypothesis_rank", { rank: t("rank_" + hypothesis.rank) });
+    li.appendChild(meta);
+    const row = document.createElement("div");
+    row.className = "row";
+    const reason = document.createElement("input");
+    reason.type = "text";
+    reason.className = "grow hypothesis-decide";
+    reason.placeholder = t("hypothesis_reason_placeholder");
+    row.appendChild(reason);
+    for (const decision of ["accept", "reject"]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "hypothesis-decide" + (decision === "accept" ? " primary" : "");
+      button.textContent = t("hypothesis_" + decision);
+      button.addEventListener("click", () => act(async () => {
+        const body = reason.value.trim() ? { reason: reason.value.trim() } : {};
+        await api("POST", "/api/hypotheses/" + hypothesis.id + "/" + decision, body);
+        await loadHypotheses();
+      }));
+      row.appendChild(button);
+    }
+    li.appendChild(row);
+    list.appendChild(li);
+  }
+  if (state) {
+    document.querySelectorAll(".hypothesis-decide")
+      .forEach((el) => { el.disabled = state.locked; });
+  }
+}
+async function loadHypotheses() {
+  try {
+    hypothesesAnswer = await api("GET", "/api/hypotheses");
+  } catch (error) {
+    if (error.code !== "no_vault") throw error;
+    hypothesesAnswer = { hypotheses: [] };
+    renderHypotheses();
+    $("hypotheses-status").textContent = t("error_no_vault");
+    return;
+  }
+  renderHypotheses();
+}
+
 // ---- first load ------------------------------------------------------------------
 (async () => {
   applyLanguage(browserLanguage());
@@ -813,6 +954,7 @@ $("story-label-input").addEventListener("keydown", (event) => {
     }
     loadOllama();
     loadStories().catch(showError);
+    loadHypotheses().catch(showError);
   } catch (error) {
     showError(error);
   }

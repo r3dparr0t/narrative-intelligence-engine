@@ -52,6 +52,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/search", get(get_search))
         .route("/api/stories", get(get_stories).post(post_story))
         .route("/api/stories/:id/memberships", post(post_membership))
+        .route("/api/hypotheses", get(get_hypotheses))
+        .route("/api/hypotheses/:id/accept", post(post_hypothesis_accept))
+        .route("/api/hypotheses/:id/reject", post(post_hypothesis_reject))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -592,4 +595,142 @@ async fn post_membership(
         .workspace()
         .add_membership(story, target, role, &judgement)?;
     Ok(Json(json!({ "membership": membership_json(&membership) })))
+}
+
+// ---- handlers: continuity hypotheses (DEC-019) -----------------------------------------
+//
+// Identity matching proposes; only a recorded human judgement decides.
+// Accepting links the two document ids without merging them, rejecting is
+// remembered so the hypothesis does not resurface (I8, I10). The judgement
+// convention is the story one: `decided_by` when named, otherwise "author";
+// an explicitly empty name is invalid. Writes are locked while a job runs;
+// listing answers any time.
+
+fn hypothesis_document_json(document: &nie_app::HypothesisDocument) -> Value {
+    json!({
+        "document_id": document.document_id.as_uuid().to_string(),
+        "path": document.path.as_str(),
+        "state": match document.lifecycle {
+            nie_app::DocumentLifecycle::Live => "live",
+            nie_app::DocumentLifecycle::Tombstoned => "tombstoned",
+        },
+    })
+}
+
+fn hypothesis_json(record: &nie_app::HypothesisRecord) -> Value {
+    let basis: Vec<Value> = record
+        .hypothesis
+        .basis()
+        .iter()
+        .map(|basis| match basis {
+            nie_app::ContinuityBasis::PathMatch => json!({ "kind": "path" }),
+            nie_app::ContinuityBasis::HashMatchRevision(revision) => {
+                json!({ "kind": "hash", "revision_id": revision.as_uuid().to_string() })
+            }
+            nie_app::ContinuityBasis::PartialContentSimilarity => {
+                json!({ "kind": "similarity" })
+            }
+        })
+        .collect();
+    json!({
+        "id": record.id.as_stored(),
+        "kind": record.hypothesis.kind().as_str(),
+        "rank": record.hypothesis.rank().as_str(),
+        "rule": record.hypothesis.rule(),
+        "review_state": record.hypothesis.review_state().as_str(),
+        "basis": basis,
+        "from": hypothesis_document_json(&record.from),
+        "to": hypothesis_document_json(&record.to),
+        "created_at_ms": record.created_at_ms,
+        "judgements": record.judgements.iter().map(|judgement| json!({
+            "id": judgement.id().as_uuid().to_string(),
+            "decision": judgement.decision().as_str(),
+            "decided_by": judgement.decided_by(),
+            "reason": judgement.reason(),
+            "supersedes": judgement.supersedes().map(|id| id.as_uuid().to_string()),
+            "created_at_ms": judgement.created_at_ms(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+async fn get_hypotheses(
+    State(app): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    // Pending by default: the review queue. `state=all` lists every state.
+    let state = match query.get("state").map(String::as_str) {
+        None | Some("unreviewed") => Some(nie_app::ReviewState::Unreviewed),
+        Some("all") => None,
+        Some(text) => Some(nie_app::ReviewState::parse(text).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{text}` is not a review state"),
+            field: Some("state"),
+        })?),
+    };
+    let hypotheses = app.workspace().hypotheses(state)?;
+    Ok(Json(json!({
+        "hypotheses": hypotheses.iter().map(hypothesis_json).collect::<Vec<_>>(),
+    })))
+}
+
+fn hypothesis_id_from(text: &str) -> Result<nie_app::HypothesisId, ApiError> {
+    text.parse::<i64>()
+        .ok()
+        .and_then(nie_app::HypothesisId::from_stored)
+        .ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{text}` is not a hypothesis id"),
+            field: Some("hypothesis_id"),
+        })
+}
+
+async fn judge_hypothesis(
+    app: AppState,
+    hypothesis_id: String,
+    body: Result<Json<Value>, JsonRejection>,
+    accept: bool,
+) -> Result<Json<Value>, ApiError> {
+    let hypothesis = hypothesis_id_from(&hypothesis_id)?;
+    // An empty body is a judgement by "author" with no reason, like stories.
+    let map = match body {
+        Ok(Json(Value::Object(map))) => map,
+        Ok(Json(Value::Null)) => Map::new(),
+        other => object(other)?,
+    };
+    let judgement = judgement_from(&map)?;
+    let workspace = app.workspace();
+    let record = if accept {
+        workspace.accept_hypothesis(hypothesis, &judgement)?
+    } else {
+        workspace.reject_hypothesis(hypothesis, &judgement)?
+    };
+    Ok(Json(json!({
+        "judgement": {
+            "id": record.id().as_uuid().to_string(),
+            "hypothesis_id": record.hypothesis_id().as_stored(),
+            "decision": record.decision().as_str(),
+            "decided_by": record.decided_by(),
+            "reason": record.reason(),
+            "supersedes": record.supersedes().map(|id| id.as_uuid().to_string()),
+            "created_at_ms": record.created_at_ms(),
+        },
+    })))
+}
+
+async fn post_hypothesis_accept(
+    State(app): State<AppState>,
+    axum::extract::Path(hypothesis_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    judge_hypothesis(app, hypothesis_id, body, true).await
+}
+
+async fn post_hypothesis_reject(
+    State(app): State<AppState>,
+    axum::extract::Path(hypothesis_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    judge_hypothesis(app, hypothesis_id, body, false).await
 }

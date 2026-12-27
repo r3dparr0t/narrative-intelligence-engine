@@ -17,6 +17,7 @@
 mod blob;
 mod codec;
 mod commit;
+mod continuity;
 mod error;
 mod schema;
 mod store;
@@ -30,4 +31,5 @@ pub use commit::{
 pub use error::{IntegrityProblem, StoreError};
 pub use schema::SCHEMA_VERSION;
 pub use store::{Store, StoredDocument, StoredRoot, BLOB_DIR, DATABASE_FILE, StoredHypothesis, StoredObservation, StoredRevision};
+pub use continuity::{HypothesisDocument, HypothesisRecord};
 pub use story::StoredBlock;
