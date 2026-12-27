@@ -484,6 +484,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nie-normalize"
+version = "0.1.0"
+dependencies = [
+ "nie-domain",
+ "serde_json",
+]
+
+[[package]]
 name = "nie-ollama"
 version = "0.1.0"
 dependencies = [

@@ -7,6 +7,7 @@ members = [
     "crates/nie-app",
     "crates/nie-ollama",
     "crates/nie-server",
+    "crates/nie-normalize",
 ]
 
 [workspace.package]

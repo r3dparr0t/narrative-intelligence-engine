@@ -4,9 +4,9 @@ Local-first Rust engine that reads a Markdown/Obsidian vault and builds an evide
 
 ## Status
 
-Milestone 0 (Source Integrity) and the browser step are implemented through step E3: `nie-domain` (source integrity), `nie-ingest` (scan, identity matching, Markdown/Obsidian parser), `nie-storage` (SQLite, blob store, atomic scan commits), `nie-app` (composition root, settings, job controller, workspace), `nie-ollama` (finding Ollama and its models) and `nie-server` (the local web server, its JSON API and guards, the bilingual English/Persian browser page, and the `nie` program).
+Milestone 0 (Source Integrity) and the browser step are implemented through step E3: `nie-domain` (source integrity), `nie-ingest` (scan, identity matching, Markdown/Obsidian parser), `nie-storage` (SQLite, blob store, atomic scan commits), `nie-app` (composition root, settings, job controller, workspace), `nie-ollama` (finding Ollama and its models), `nie-server` (the local web server, its JSON API and guards, the bilingual English/Persian browser page, and the `nie` program) and `nie-normalize` (Persian/Arabic search-key normalization as a derived view with an offset map back to exact source).
 
-Not yet built: the human judgements that accept or reject a hypothesis, normalization and derived views, search, and Story tables. Several decisions (DEC-007, DEC-009 to DEC-015) are still proposed, awaiting the author's decision; see `docs/decisions/`.
+Not yet built: the human judgements that accept or reject a hypothesis, search, and Story tables. Several decisions (DEC-007, DEC-009 to DEC-016) are still proposed, awaiting the author's decision; see `docs/decisions/`.
 
 ## Requirements
 
@@ -35,5 +35,6 @@ crates/nie-storage/  SQLite store, blob store, atomic scan commits
 crates/nie-app/      composition root: ingest, settings, jobs, workspace
 crates/nie-ollama/   finding Ollama and listing its models
 crates/nie-server/   local web server, JSON API, embedded page, the nie program
+crates/nie-normalize/ Persian/Arabic search-key normalization, derived views
 docs/                design documents and the decision log
 ```

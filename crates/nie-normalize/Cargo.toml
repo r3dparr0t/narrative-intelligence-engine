@@ -1,0 +1,15 @@
+[package]
+name = "nie-normalize"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Persian/Arabic search-key normalization as a derived view with an offset map (DEC-016)"
+
+# Depends on nie-domain only: normalization produces derived views over domain types and
+# must not pull in ingest, storage or the server (SOURCE_CONTRACT §10, DEC-016).
+# No external crates. Whitelist enforced by tests/dependency_edges.rs.
+[dependencies]
+nie-domain = { path = "../nie-domain" }
+
+[dev-dependencies]
+serde_json = "1"
