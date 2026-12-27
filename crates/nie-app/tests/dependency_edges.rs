@@ -9,6 +9,7 @@ const ALLOWED_DEPENDENCIES: &[&str] = &[
     "nie-storage",
     "nie-ollama",
     "nie-search",
+    "nie-analysis",
     "serde_json",
     "thiserror",
     "uuid",

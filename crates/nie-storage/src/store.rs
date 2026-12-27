@@ -246,7 +246,9 @@ pub(crate) fn basis_json(basis: &[ContinuityBasis]) -> String {
             ContinuityBasis::HashMatchRevision(r) => {
                 serde_json::json!({ "t": "hash", "revision": rev_text(*r) })
             }
-            ContinuityBasis::PartialContentSimilarity => serde_json::json!({ "t": "similarity" }),
+            ContinuityBasis::PartialContentSimilarity(score) => {
+                serde_json::json!({ "t": "similarity", "score_permille": score })
+            }
         })
         .collect();
     serde_json::Value::Array(items).to_string()
@@ -260,7 +262,14 @@ pub(crate) fn basis_from(text: &str) -> Result<Vec<ContinuityBasis>, StoreError>
         .iter()
         .map(|item| match item.get("t").and_then(|t| t.as_str()) {
             Some("path") => Ok(ContinuityBasis::PathMatch),
-            Some("similarity") => Ok(ContinuityBasis::PartialContentSimilarity),
+            // A missing score is a record from before scores were kept
+            // (DEC-020): 0 means unrecorded, never a reason to refuse the row.
+            Some("similarity") => Ok(ContinuityBasis::PartialContentSimilarity(
+                item.get("score_permille")
+                    .and_then(|s| s.as_u64())
+                    .and_then(|s| u16::try_from(s).ok())
+                    .unwrap_or(0),
+            )),
             Some("hash") => {
                 let revision = item
                     .get("revision")

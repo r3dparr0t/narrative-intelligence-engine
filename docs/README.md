@@ -24,6 +24,7 @@ Canonical design documents live here, in git. The Dropbox folder `Narrative-Inte
 | `decisions/DEC-017.md` | Proposed: lexical search in `nie-search`; in-memory inverted index, Tantivy deferred |
 | `decisions/DEC-018.md` | Proposed: Story tables — schema v2, the judgement gate, supersede-never-delete |
 | `decisions/DEC-019.md` | Proposed: human judgement on continuity hypotheses — schema v3, superseding decisions, the resurface key |
+| `decisions/DEC-020.md` | Proposed: deterministic candidate generation in `nie-analysis`; `move_and_edit` from token similarity |
 | `reviews/` | Implementation reviews and their resolutions |
 | `SEARCH_DESIGN.md`, `ROADMAP.md` | Not yet in git. Copy them unchanged from the Dropbox folder |
 

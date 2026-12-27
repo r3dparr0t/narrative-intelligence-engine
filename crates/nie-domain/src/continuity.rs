@@ -22,8 +22,11 @@ pub enum ContinuityBasis {
     PathMatch,
     /// The new document's bytes equal this revision of the earlier document.
     HashMatchRevision(RevisionId),
-    /// A configured similarity measure found the contents alike.
-    PartialContentSimilarity,
+    /// A configured similarity measure found the contents alike. The score
+    /// is in permille (0..=1000; 0 means unrecorded, from before scores
+    /// were kept), so the human judging the hypothesis sees how alike
+    /// (DEC-020).
+    PartialContentSimilarity(u16),
 }
 
 /// Triage rank. Not a truth value.
@@ -256,6 +259,9 @@ pub enum ContinuityError {
     /// A judgement needs a named human; an anonymous decision is not a judgement.
     #[error("a judgement must name who decided")]
     AnonymousJudgement,
+    /// A similarity score outside 0..=1000 permille.
+    #[error("similarity score {0} permille is outside 0..=1000")]
+    SimilarityOutOfRange(u16),
 }
 
 impl ContinuityHypothesis {
@@ -280,7 +286,16 @@ impl ContinuityHypothesis {
         let has_hash = basis
             .iter()
             .any(|b| matches!(b, ContinuityBasis::HashMatchRevision(_)));
-        let has_similarity = basis.contains(&ContinuityBasis::PartialContentSimilarity);
+        for signal in &basis {
+            if let ContinuityBasis::PartialContentSimilarity(score) = signal {
+                if *score > 1000 {
+                    return Err(ContinuityError::SimilarityOutOfRange(*score));
+                }
+            }
+        }
+        let has_similarity = basis
+            .iter()
+            .any(|b| matches!(b, ContinuityBasis::PartialContentSimilarity(_)));
         let fits = match kind {
             ContinuityKind::Revival => (has_path || has_hash) && !has_similarity,
             ContinuityKind::PathReuse => has_path && !has_hash && !has_similarity,

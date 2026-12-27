@@ -389,9 +389,21 @@ impl App {
             renames,
             tombstones,
             observations,
-            continuity_hypotheses,
+            mut continuity_hypotheses,
             issues,
         } = outcome;
+
+        // Candidate generation (DEC-020): a new document that identity
+        // could not continue may still be a moved-and-edited earlier one.
+        // Proposals join the same pending queue; nothing is accepted here.
+        let candidates = crate::candidates::move_and_edit_hypotheses(
+            self,
+            id,
+            &created,
+            &tombstones,
+            &continuity_hypotheses,
+        )?;
+        continuity_hypotheses.extend(candidates);
 
         let mut report = IngestReport {
             files_seen: observations.len(),

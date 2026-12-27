@@ -9,6 +9,7 @@ members = [
     "crates/nie-server",
     "crates/nie-normalize",
     "crates/nie-search",
+    "crates/nie-analysis",
 ]
 
 [workspace.package]

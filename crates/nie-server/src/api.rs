@@ -627,8 +627,8 @@ fn hypothesis_json(record: &nie_app::HypothesisRecord) -> Value {
             nie_app::ContinuityBasis::HashMatchRevision(revision) => {
                 json!({ "kind": "hash", "revision_id": revision.as_uuid().to_string() })
             }
-            nie_app::ContinuityBasis::PartialContentSimilarity => {
-                json!({ "kind": "similarity" })
+            nie_app::ContinuityBasis::PartialContentSimilarity(score) => {
+                json!({ "kind": "similarity", "score_permille": score })
             }
         })
         .collect();

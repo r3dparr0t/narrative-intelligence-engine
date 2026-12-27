@@ -446,9 +446,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nie-analysis"
+version = "0.1.0"
+dependencies = [
+ "nie-domain",
+ "nie-normalize",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "nie-app"
 version = "0.1.0"
 dependencies = [
+ "nie-analysis",
  "nie-domain",
  "nie-ingest",
  "nie-ollama",

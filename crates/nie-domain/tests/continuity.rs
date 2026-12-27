@@ -41,7 +41,7 @@ fn hypothesis_basis_must_fit_the_kind() {
     // Revival: path and/or revision hash.
     assert!(make(K::Revival, vec![B::PathMatch]).is_ok());
     assert!(make(K::Revival, vec![B::HashMatchRevision(rev(1))]).is_ok());
-    assert!(make(K::Revival, vec![B::PartialContentSimilarity]).is_err());
+    assert!(make(K::Revival, vec![B::PartialContentSimilarity(900)]).is_err());
     // PathReuse: path alone.
     assert!(make(K::PathReuse, vec![B::PathMatch]).is_ok());
     assert_eq!(
@@ -49,9 +49,9 @@ fn hypothesis_basis_must_fit_the_kind() {
         ContinuityError::BasisKindMismatch(K::PathReuse)
     );
     // MoveAndEdit: similarity, never a path match (the path changed).
-    assert!(make(K::MoveAndEdit, vec![B::PartialContentSimilarity]).is_ok());
+    assert!(make(K::MoveAndEdit, vec![B::PartialContentSimilarity(900)]).is_ok());
     assert!(make(K::MoveAndEdit, vec![B::PathMatch]).is_err());
-    assert!(make(K::MoveAndEdit, vec![B::PartialContentSimilarity, B::PathMatch]).is_err());
+    assert!(make(K::MoveAndEdit, vec![B::PartialContentSimilarity(900), B::PathMatch]).is_err());
     // Rename: a revision hash match.
     assert!(make(K::Rename, vec![B::HashMatchRevision(rev(1))]).is_ok());
     assert!(make(K::Rename, vec![B::PathMatch]).is_err());

@@ -300,7 +300,7 @@ const CATALOGS = {
     "hypothesis_basis": "Basis: {basis}",
     "basis_path": "same path",
     "basis_hash": "same content as an earlier version",
-    "basis_similarity": "similar content",
+    "basis_similarity": "similar content ({percent}% alike)",
     "hypothesis_rank": "signal: {rank}",
     "rank_high": "strong",
     "rank_medium": "moderate",
@@ -422,7 +422,7 @@ const CATALOGS = {
     "hypothesis_basis": "مبنا: {basis}",
     "basis_path": "همان نشانی",
     "basis_hash": "همان محتوای نسخهٔ پیشین",
-    "basis_similarity": "محتوای همانند",
+    "basis_similarity": "محتوای همانند ({percent}٪ همانندی)",
     "hypothesis_rank": "نشانه: {rank}",
     "rank_high": "قوی",
     "rank_medium": "میانه",
@@ -899,7 +899,9 @@ function renderHypotheses() {
     li.appendChild(hypothesisLine("hypothesis_later", hypothesis.to));
     const meta = document.createElement("div");
     meta.className = "hypothesis-meta";
-    const basis = hypothesis.basis.map((item) => t("basis_" + item.kind)).join(lang === "fa" ? "، " : ", ");
+    const basis = hypothesis.basis.map((item) => item.kind === "similarity"
+      ? t("basis_similarity", { percent: num(Math.round((item.score_permille || 0) / 10)) })
+      : t("basis_" + item.kind)).join(lang === "fa" ? "، " : ", ");
     meta.textContent = t("hypothesis_basis", { basis }) + " · " +
       t("hypothesis_rank", { rank: t("rank_" + hypothesis.rank) });
     li.appendChild(meta);

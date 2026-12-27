@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod candidates;
 mod clock;
 mod continuity;
 mod ids;
