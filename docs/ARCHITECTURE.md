@@ -118,7 +118,7 @@ Autonomous discovery must be conservative. It should prefer “possible connecti
 
 ### 2.7 Search and Retrieval
 
-Tantivy handles lexical retrieval and fielded search. Semantic retrieval is a separate optional layer. Retrieval should support hybrid ranking without merging scores in an opaque way.
+Tantivy handles lexical retrieval and fielded search. Semantic retrieval is a separate optional layer. (Implemented so far, DEC-017 proposed: lexical search is a derived, rebuildable in-memory inverted index in `nie-search` behind a backend seam, with ZWNJ-aware tokenization over the DEC-016 normalized views and exact-fragment evidence; Tantivy and fielded search are deferred until corpus size or query needs justify them.) Retrieval should support hybrid ranking without merging scores in an opaque way.
 
 The search API should expose:
 - lexical score;
@@ -222,8 +222,9 @@ Milestone 0 uses three library crates plus a composition-root crate, `nie-app` (
 | `nie-storage` | SQLite schema and migrations, content-addressed blob store, atomic scan commits, reload with re-validation (DEC-010) | business interpretation, text parsing, identity decisions, any dependency on `nie-ingest` |
 | `nie-app` | wiring of scan, identity, parsing and storage (composition root); later the local web server | domain logic |
 | `nie-normalize` | Persian/Arabic search-key normalization as a derived view with an offset map (DEC-016) | persistence, parsing, narrative truth decisions, any dependency beyond `nie-domain` |
+| `nie-search` | lexical search: derived in-memory inverted index over normalized tokens, transparent ranking, exact-fragment matches (DEC-017) | persistence, parsing, storage, any dependency beyond `nie-domain` and `nie-normalize` |
 
-The browser step (PRODUCT_REQUIREMENTS) adds `nie-ollama` (finding Ollama and its models, with timeouts, over plain `http`) and `nie-server` (the local Axum server, the embedded bilingual UI and the `nie` binary). Deferred until their milestone needs them (their concepts remain part of the design, their crates do not exist yet): `nie-index` (Tantivy), `nie-analysis` (extractors and candidate generation), `nie-discovery` (guided/autonomous workflows), `nie-graph` (projections and traversals); `nie-api` is subsumed by `nie-server`. Normalization lives in `nie-normalize` (depends on `nie-domain` only; DEC-016, resolving contract §13 item 17): its output is a derived view, and the future search layer must be able to use it without pulling in ingest or storage.
+The browser step (PRODUCT_REQUIREMENTS) adds `nie-ollama` (finding Ollama and its models, with timeouts, over plain `http`) and `nie-server` (the local Axum server, the embedded bilingual UI and the `nie` binary). Deferred until their milestone needs them (their concepts remain part of the design, their crates do not exist yet): `nie-index` (Tantivy), `nie-analysis` (extractors and candidate generation), `nie-discovery` (guided/autonomous workflows), `nie-graph` (projections and traversals); `nie-api` is subsumed by `nie-server`. Normalization lives in `nie-normalize` (depends on `nie-domain` only; DEC-016, resolving contract §13 item 17): its output is a derived view, and the search layer uses it without pulling in ingest or storage. Lexical search lives in `nie-search` (depends on `nie-domain` and `nie-normalize` only; DEC-017): the index is derived and rebuildable, SQLite stays authoritative, and a Tantivy backend can later replace it behind the same seam.
 
 Avoid premature splitting into a crate per noun. Split when compile-time dependencies, ownership, or test isolation justify it.
 

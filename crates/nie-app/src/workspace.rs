@@ -1,11 +1,13 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use nie_domain::SourceRootId;
+use nie_search::{InvertedIndex, SearchResults};
 use nie_storage::StoredRoot;
 
 use crate::app::{App, AppConfig, AppError};
 use crate::jobs::{JobController, JobError, JobStatus};
+use crate::search::{build_index, current_key, run, IndexKey};
 use crate::settings::{load_or_default, save_settings, Language, Settings, SettingsError};
 
 /// Why a workspace request was refused.
@@ -52,6 +54,9 @@ pub struct Workspace {
     config: AppConfig,
     state: Mutex<State>,
     jobs: JobController,
+    /// The derived search index and what it was built from (DEC-017). Rebuilt whenever
+    /// the key changes; never authoritative.
+    search_cache: Mutex<Option<(IndexKey, Arc<InvertedIndex>)>>,
 }
 
 impl Workspace {
@@ -79,6 +84,7 @@ impl Workspace {
                 app,
             }),
             jobs: JobController::new(),
+            search_cache: Mutex::new(None),
         })
     }
 
@@ -230,5 +236,38 @@ impl Workspace {
     /// The job's state, progress and last outcome.
     pub fn status(&self) -> JobStatus {
         self.jobs.status()
+    }
+
+    /// Search the active vault's ingested documents (DEC-017).
+    ///
+    /// Read-only, so it is **not** locked while a job runs: the lock (UI-14) protects
+    /// settings a running job depends on, and searching changes nothing. It reads the
+    /// committed store through its own connection, so during a job it sees the state
+    /// as of the last finished ingest. The index is derived and cached; the cache key
+    /// covers every live document's identity, active revision and path, so the first
+    /// search after an ingest rebuilds it.
+    pub fn search(&self, query: &str) -> Result<SearchResults, WorkspaceError> {
+        let vault = self
+            .lock()
+            .settings
+            .active_vault
+            .ok_or(WorkspaceError::NoActiveVault)?;
+        let app = App::open(self.config.clone())?;
+        let key = current_key(&app, vault)?;
+        let index = {
+            let mut cache = self
+                .search_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match &*cache {
+                Some((cached_key, index)) if *cached_key == key => Arc::clone(index),
+                _ => {
+                    let (built_key, index) = build_index(&app, vault)?;
+                    *cache = Some((built_key, Arc::clone(&index)));
+                    index
+                }
+            }
+        };
+        Ok(run(&index, query))
     }
 }

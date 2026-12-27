@@ -12,6 +12,7 @@ nie-domain = { path = "../nie-domain" }
 nie-ingest = { path = "../nie-ingest" }
 nie-storage = { path = "../nie-storage" }
 nie-ollama = { path = "../nie-ollama" }
+nie-search = { path = "../nie-search" }
 serde_json = "1"
 thiserror = "1"
 uuid = { version = "=1.10.0", default-features = false, features = ["v4"] }

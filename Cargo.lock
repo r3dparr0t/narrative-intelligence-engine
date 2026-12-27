@@ -452,6 +452,7 @@ dependencies = [
  "nie-domain",
  "nie-ingest",
  "nie-ollama",
+ "nie-search",
  "nie-storage",
  "rusqlite",
  "serde_json",
@@ -497,6 +498,16 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "nie-search"
+version = "0.1.0"
+dependencies = [
+ "nie-domain",
+ "nie-normalize",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

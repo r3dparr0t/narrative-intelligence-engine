@@ -21,6 +21,7 @@ Canonical design documents live here, in git. The Dropbox folder `Narrative-Inte
 | `decisions/DEC-014.md` | Proposed: the local web server, its guards and the nie program |
 | `decisions/DEC-015.md` | Proposed: the bilingual browser page |
 | `decisions/DEC-016.md` | Proposed: normalization in `nie-normalize`; the search-key policy, version 1 |
+| `decisions/DEC-017.md` | Proposed: lexical search in `nie-search`; in-memory inverted index, Tantivy deferred |
 | `reviews/` | Implementation reviews and their resolutions |
 | `SEARCH_DESIGN.md`, `ROADMAP.md` | Not yet in git. Copy them unchanged from the Dropbox folder |
 

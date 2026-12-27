@@ -31,6 +31,11 @@
   #folder-list button { text-align: start; width: 100%; }
   #folder-list .hidden-folder { opacity: .55; }
   .field { display: grid; gap: .3rem; margin-bottom: .8rem; }
+  #search-results { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .8rem; }
+  #search-results .hit-title { font-weight: 600; }
+  #search-results .hit-path { font-size: .88em; opacity: .75; }
+  #search-results .match { margin: .25rem 0; }
+  #search-results mark { background: #f59e0b55; color: inherit; border-radius: .2rem; padding: 0 .1rem; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -70,6 +75,17 @@
       <button id="resume-button" type="button" data-i18n="resume">Resume</button>
       <button id="stop-button" type="button" data-i18n="stop">Stop</button>
     </div>
+  </section>
+
+  <section id="search-card">
+    <h2 data-i18n="search">Search</h2>
+    <p class="muted" data-i18n="search_hint"></p>
+    <div class="row">
+      <input id="search-input" class="grow" type="search" data-i18n-placeholder="search_placeholder">
+      <button id="search-button" type="button" class="primary" data-i18n="search_button">Search</button>
+    </div>
+    <p id="search-status" class="muted" aria-live="polite"></p>
+    <ul id="search-results"></ul>
   </section>
 
   <section id="settings-panel" hidden>
@@ -223,7 +239,16 @@ const CATALOGS = {
     "error_folder_still_exists": "The old folder still exists, so this is not a move.",
     "error_unreadable": "That folder cannot be read.",
     "error_not_found": "That does not exist.",
-    "network_error": "NIE did not answer. Is it still running?"
+    "network_error": "NIE did not answer. Is it still running?",
+    "search": "Search",
+    "search_hint": "Search the ingested notes. Arabic and Persian spellings find each other, and so do the forms with and without a zero-width non-joiner.",
+    "search_placeholder": "A word or phrase…",
+    "search_button": "Search",
+    "searching": "Searching…",
+    "search_empty": "Type something to search for.",
+    "search_no_results": "Nothing matched in {documents} notes.",
+    "search_found": "{count} of {documents} notes matched.",
+    "search_matches": "{count} matches"
   },
   fa: {
     "title": "NIE — موتور هوش روایی",
@@ -301,7 +326,16 @@ const CATALOGS = {
     "error_folder_still_exists": "پوشهٔ قبلی هنوز هست، پس این جابه‌جایی نیست.",
     "error_unreadable": "این پوشه خوانده نمی‌شود.",
     "error_not_found": "چنین چیزی وجود ندارد.",
-    "network_error": "NIE پاسخ نداد. هنوز در حال اجراست؟"
+    "network_error": "NIE پاسخ نداد. هنوز در حال اجراست؟",
+    "search": "جست‌وجو",
+    "search_hint": "در یادداشت‌های خوانده‌شده جست‌وجو کنید؛ املای عربی و فارسی یکدیگر را پیدا می‌کنند، و شکل‌های با نیم‌فاصله و بی‌نیم‌فاصله هم همین‌طور.",
+    "search_placeholder": "واژه یا عبارتی…",
+    "search_button": "جست‌وجو",
+    "searching": "در حال جست‌وجو…",
+    "search_empty": "چیزی برای جست‌وجو بنویسید.",
+    "search_no_results": "در {documents} یادداشت چیزی پیدا نشد.",
+    "search_found": "{count} یادداشت از {documents} یادداشت پیدا شد.",
+    "search_matches": "{count} مورد"
   }
 };
 let lang = "en";
@@ -309,6 +343,7 @@ let state = null;          // last /api/state answer
 let ollama = null;         // last /api/ollama answer
 let vaultMissing = false;  // the active vault folder has disappeared (UI-9, item E)
 let folderHere = null;     // folder browser: {path, parent, home, folders}
+let searchAnswer = null;   // last /api/search answer, kept across language switches
 
 const $ = (id) => document.getElementById(id);
 const t = (key, vars) => {
@@ -368,7 +403,9 @@ function applyLanguage(next) {
   document.title = t("title");
   document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = t(el.dataset.i18nTitle); });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
   render();
+  renderSearch();
 }
 
 // ---- rendering ---------------------------------------------------------------
@@ -409,6 +446,7 @@ function render() {
           Object.entries(outcome.report).map(([k, v]) => [k, typeof v === "number" ? num(v) : v])))
       : outcome.kind === "stopped" ? t("outcome_stopped")
       : t("outcome_failed", { message: outcome.message });
+  $("search-button").disabled = !state.vault;
   $("start-button").disabled = jobActive() || !state.vault;
   $("pause-button").disabled = job.state !== "running";
   $("resume-button").disabled = job.state !== "paused";
@@ -619,6 +657,69 @@ $("folder-use").addEventListener("click", () => act(async () => {
   if (!vaultMissing) await useVaultPath(folderHere.path);
   // When the vault moved, the two buttons above decide what this folder means.
 }));
+
+// ---- search (DEC-017) -------------------------------------------------------------
+// The fragment offsets are byte ranges in the context; JS strings are not bytes,
+// so the context is sliced as UTF-8 bytes and decoded back in three pieces.
+function matchLine(match) {
+  const bytes = new TextEncoder().encode(match.context);
+  const decoder = new TextDecoder();
+  const p = document.createElement("p");
+  p.className = "match";
+  p.appendChild(document.createTextNode(
+    decoder.decode(bytes.slice(0, match.fragment_start))));
+  const mark = document.createElement("mark");
+  mark.textContent = decoder.decode(
+    bytes.slice(match.fragment_start, match.fragment_end));
+  p.appendChild(mark);
+  p.appendChild(document.createTextNode(
+    decoder.decode(bytes.slice(match.fragment_end))));
+  return p;
+}
+function renderSearch() {
+  const list = $("search-results");
+  list.innerHTML = "";
+  if (!searchAnswer) return;
+  const documents = num(searchAnswer.documents_searched);
+  $("search-status").textContent = searchAnswer.hits.length === 0
+    ? t("search_no_results", { documents })
+    : t("search_found", { count: num(searchAnswer.hits.length), documents });
+  for (const hit of searchAnswer.hits) {
+    const li = document.createElement("li");
+    const title = document.createElement("div");
+    title.className = "hit-title";
+    title.textContent = hit.title || hit.path;
+    li.appendChild(title);
+    const meta = document.createElement("div");
+    meta.className = "hit-path";
+    const path = document.createElement("span");
+    path.className = "ltr";
+    path.dir = "ltr";
+    path.textContent = hit.path;
+    meta.appendChild(path);
+    meta.appendChild(document.createTextNode(
+      " · " + t("search_matches", { count: num(hit.match_count) })));
+    li.appendChild(meta);
+    for (const match of hit.matches) li.appendChild(matchLine(match));
+    list.appendChild(li);
+  }
+}
+async function runSearch() {
+  const query = $("search-input").value.trim();
+  if (!query) {
+    searchAnswer = null;
+    $("search-results").innerHTML = "";
+    $("search-status").textContent = t("search_empty");
+    return;
+  }
+  $("search-status").textContent = t("searching");
+  searchAnswer = await api("GET", "/api/search?q=" + encodeURIComponent(query));
+  renderSearch();
+}
+$("search-button").addEventListener("click", () => act(runSearch));
+$("search-input").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") act(runSearch);
+});
 
 // ---- first load ------------------------------------------------------------------
 (async () => {

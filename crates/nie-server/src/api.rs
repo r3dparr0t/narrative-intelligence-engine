@@ -10,7 +10,8 @@ use axum::{Json, Router};
 use std::collections::HashMap;
 
 use nie_app::{
-    IngestReport, JobOutcome, JobState, JobStatus, Language, Phase, Settings, WorkspaceError, MIN_PORT,
+    IngestReport, JobOutcome, JobState, JobStatus, Language, Phase, SearchResults, Settings,
+    WorkspaceError, MIN_PORT,
 };
 use nie_ollama::{candidate_addresses, discover, is_loopback, Discovery, OllamaError, OllamaModel};
 use serde_json::{json, Map, Value};
@@ -48,6 +49,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/job/pause", post(job_pause))
         .route("/api/job/resume", post(job_resume))
         .route("/api/job/stop", post(job_stop))
+        .route("/api/search", get(get_search))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -372,4 +374,59 @@ async fn job_resume(State(app): State<AppState>) -> Result<Json<Value>, ApiError
 async fn job_stop(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
     app.workspace().stop()?;
     Ok(job_response(&app))
+}
+
+// ---- handlers: search ------------------------------------------------------------------
+
+fn search_json(results: &SearchResults) -> Value {
+    json!({
+        "query_terms": results.query_terms,
+        "documents_searched": results.documents_searched,
+        "hits": results.hits.iter().map(|hit| json!({
+            "document_id": hit.document_id.as_uuid().to_string(),
+            "revision_id": hit.revision_id.as_uuid().to_string(),
+            "path": hit.path,
+            "title": hit.title,
+            "score": hit.score,
+            "lexical_score": hit.lexical_score,
+            "heading_boost": hit.heading_boost,
+            "match_count": hit.match_count,
+            "matches": hit.matches.iter().map(|m| json!({
+                "term": m.term,
+                "fragment": m.fragment,
+                "context": m.context,
+                "fragment_start": m.fragment_start,
+                "fragment_end": m.fragment_end,
+                "decoded_ranges": m.decoded_ranges.iter()
+                    .map(|range| json!({ "start": range.start, "end": range.end }))
+                    .collect::<Vec<_>>(),
+                "raw_ranges": m.raw_ranges.iter()
+                    .map(|range| json!({ "start": range.start, "end": range.end }))
+                    .collect::<Vec<_>>(),
+                "fidelity": match m.fidelity {
+                    nie_app::SearchFidelity::Exact => "exact",
+                    nie_app::SearchFidelity::Collapsed => "collapsed",
+                    nie_app::SearchFidelity::Synthetic => "synthetic",
+                },
+                "in_heading": m.in_heading,
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// `GET /api/search?q=...` — read-only, so it answers while a job runs too (DEC-017):
+/// it sees the store as of the last finished ingest. A missing `q` is a bad request;
+/// an empty one is an empty answer.
+async fn get_search(
+    State(app): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(text) = query.get("q").cloned() else {
+        return Err(ApiError::bad_request("`q` is missing"));
+    };
+    let workspace = app.workspace().clone();
+    let results = tokio::task::spawn_blocking(move || workspace.search(&text))
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "the search failed"))??;
+    Ok(Json(search_json(&results)))
 }

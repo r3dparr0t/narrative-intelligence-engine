@@ -629,3 +629,67 @@ async fn the_page_itself_is_served_at_the_root() {
     let request = Request::builder().method("GET").uri("/").header("host", "evil.example:7878").body(Body::empty()).unwrap();
     assert_eq!(fx.app.clone().oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN);
 }
+
+// ---- search ---------------------------------------------------------------------------
+
+fn percent_encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn search_finds_ingested_notes_with_exact_fragments() {
+    let fx = Fx::new();
+    // No vault yet: the same refusal as starting a job.
+    let (status, body) = fx
+        .call("GET", &format!("/api/search?q={}", percent_encode("کتاب")), None)
+        .await;
+    assert_eq!((status, error_code(&body)), (StatusCode::CONFLICT, "no_vault"));
+    // A missing query is a bad request, not an empty answer.
+    let (status, _) = fx.call("GET", "/api/search", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let vault = fx.base.join("vault-fa");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(vault.join("داستان.md"), "# كتاب\nاو ك\u{650}ت\u{640}\u{640}اب را خواند.\n").unwrap();
+    fs::write(vault.join("دیگر.md"), "چیزی دیگر\n").unwrap();
+    fx.call("PUT", "/api/vault", Some(json!({"path": vault.to_str().unwrap()}))).await;
+    let (status, _) = fx.call("POST", "/api/job/start", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(fx.ws.jobs().wait_idle(Duration::from_secs(30)));
+
+    // Persian query, Arabic-script document: exact fragments come back.
+    let (status, body) = fx
+        .call("GET", &format!("/api/search?q={}", percent_encode("کتاب")), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["documents_searched"], 2);
+    let hits = body["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["path"], "داستان.md");
+    assert!(hits[0]["score"].as_f64().unwrap() > 0.0);
+    assert!(hits[0]["heading_boost"].as_f64().unwrap() > 0.0);
+    let fragments: Vec<&str> = hits[0]["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["fragment"].as_str().unwrap())
+        .collect();
+    assert!(fragments.contains(&"كتاب"), "{fragments:?}");
+    assert!(fragments.contains(&"ك\u{650}ت\u{640}\u{640}اب"), "{fragments:?}");
+
+    // Empty and unmatched queries are empty answers.
+    for query in ["", "نبود"] {
+        let (status, body) = fx
+            .call("GET", &format!("/api/search?q={}", percent_encode(query)), None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["hits"].as_array().unwrap().len(), 0, "query {query:?}");
+    }
+}

@@ -12,6 +12,7 @@ mod app;
 mod clock;
 mod ids;
 mod jobs;
+mod search;
 mod settings;
 mod workspace;
 
@@ -27,3 +28,6 @@ pub use workspace::{Workspace, WorkspaceError};
 
 // Re-exported so the web layer can name the job's phases without depending on the ingest crate.
 pub use nie_ingest::Phase;
+
+// Re-exported so the web layer can show search results without depending on the search crate.
+pub use nie_search::{Fidelity as SearchFidelity, SearchHit, SearchMatch, SearchResults};

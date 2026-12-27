@@ -103,6 +103,9 @@ pub enum AppError {
     /// The store refused something.
     #[error("storage failed: {0}")]
     Store(#[from] StoreError),
+    /// Building the search index failed.
+    #[error("search failed: {0}")]
+    Search(#[from] nie_search::SearchError),
     /// No vault is registered with this id.
     #[error("no vault is registered with id {0}")]
     UnknownVault(SourceRootId),
@@ -495,5 +498,10 @@ impl App {
     /// Read access to the store.
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// The parser version parses are stored under.
+    pub(crate) fn parser_version(&self) -> &'static str {
+        self.config.parser.parser_version
     }
 }

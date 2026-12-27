@@ -91,6 +91,7 @@ fn the_page_uses_the_api_endpoints_it_must() {
         "/api/job/pause",
         "/api/job/resume",
         "/api/job/stop",
+        "/api/search",
     ] {
         assert!(PAGE.contains(endpoint), "the page never calls {endpoint}");
     }
@@ -136,4 +137,17 @@ fn the_page_loads_no_external_resources() {
             "the page loads something external: {marker}"
         );
     }
+}
+
+#[test]
+fn the_page_has_a_search_box_and_a_results_list() {
+    for id in ["search-card", "search-input", "search-button", "search-results", "search-status"] {
+        assert!(
+            PAGE.contains(&format!("id=\"{id}\"")),
+            "the page has no #{id}"
+        );
+    }
+    // Results show the exact fragment highlighted in its context, path pinned ltr.
+    assert!(PAGE.contains("createElement(\"mark\")"), "matches are not highlighted");
+    assert!(PAGE.contains("fragment_start"), "the page ignores the fragment range");
 }

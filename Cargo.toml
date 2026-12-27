@@ -8,6 +8,7 @@ members = [
     "crates/nie-ollama",
     "crates/nie-server",
     "crates/nie-normalize",
+    "crates/nie-search",
 ]
 
 [workspace.package]
