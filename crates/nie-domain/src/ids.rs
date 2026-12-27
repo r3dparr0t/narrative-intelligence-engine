@@ -70,6 +70,15 @@ id_type!(
     /// Identity of one recorded human judgement about stories (DEC-006 §4).
     JudgementId
 );
+id_type!(
+    /// Stable identity of an accepted entity (DEC-023). Assigned when a human
+    /// accepts a candidate; the label is a display handle, not the identity.
+    EntityId
+);
+id_type!(
+    /// Stable identity of an accepted relation (DEC-023).
+    RelationId
+);
 
 /// Identity of one stored parsed block. Blocks are identified by the parse that
 /// produced them: re-parsing a revision creates new blocks with new ids, and a
@@ -139,6 +148,53 @@ impl MembershipCandidateId {
 }
 
 impl fmt::Display for MembershipCandidateId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Identity of one stored entity candidate. Storage owns the numbering,
+/// like [`MembershipCandidateId`]: a candidate is proposed by extraction,
+/// not minted by the domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EntityCandidateId(i64);
+
+impl EntityCandidateId {
+    /// Wrap a stored candidate number; candidate numbers start at 1.
+    pub fn from_stored(number: i64) -> Option<Self> {
+        (number >= 1).then_some(Self(number))
+    }
+
+    /// The stored candidate number.
+    pub fn as_stored(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for EntityCandidateId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Identity of one stored relation candidate. Storage owns the numbering,
+/// like [`EntityCandidateId`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RelationCandidateId(i64);
+
+impl RelationCandidateId {
+    /// Wrap a stored candidate number; candidate numbers start at 1.
+    pub fn from_stored(number: i64) -> Option<Self> {
+        (number >= 1).then_some(Self(number))
+    }
+
+    /// The stored candidate number.
+    pub fn as_stored(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for RelationCandidateId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
     }

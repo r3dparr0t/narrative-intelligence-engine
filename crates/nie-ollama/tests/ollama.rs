@@ -322,3 +322,77 @@ fn a_connection_to_a_stream_helper_is_not_leaked() {
     let host = address.trim_start_matches("http://");
     assert!(TcpStream::connect(host).is_ok());
 }
+
+// ---- generate (DEC-023) -----------------------------------------------------------------
+
+/// Serve one generate request, capturing its body, answering `body`.
+fn serve_generate(body: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let mut total = None;
+        loop {
+            match stream.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    request.extend_from_slice(&buffer[..n]);
+                    if total.is_none() {
+                        if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&request[..end]).to_lowercase();
+                            total = head
+                                .lines()
+                                .find_map(|line| line.strip_prefix("content-length:"))
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                                .map(|len| end + 4 + len);
+                        }
+                    }
+                    if total.is_some_and(|total| request.len() >= total) {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = sender.send(String::from_utf8_lossy(&request).into_owned());
+        let _ = stream.write_all(&http("200 OK", body));
+        let _ = stream.flush();
+    });
+    (address, receiver)
+}
+
+#[test]
+fn generate_asks_for_json_at_temperature_zero_and_returns_the_response() {
+    let (address, request) = serve_generate(r#"{"response":"{\"entities\":[]}","done":true}"#);
+    let answer = nie_ollama::generate(&address, "fake-model", "متن یادداشت", &fast()).unwrap();
+    assert_eq!(answer, r#"{"entities":[]}"#);
+    let request = request.recv().unwrap();
+    assert!(
+        request.starts_with("POST /api/generate HTTP/1.1"),
+        "{request}"
+    );
+    assert!(request.contains(r#""model":"fake-model""#), "{request}");
+    assert!(request.contains(r#""stream":false"#), "{request}");
+    assert!(request.contains(r#""format":"json""#), "{request}");
+    assert!(request.contains(r#""temperature":0"#), "{request}");
+}
+
+#[test]
+fn generate_tells_an_http_error_from_a_malformed_answer() {
+    let address = serve(1, |_| {
+        http("404 Not Found", r#"{"error":"model not found"}"#)
+    });
+    assert_eq!(
+        nie_ollama::generate(&address, "missing", "text", &fast()),
+        Err(OllamaError::Http { status: 404 })
+    );
+    let (address, _) = serve_generate(r#"{"done":true}"#);
+    assert!(matches!(
+        nie_ollama::generate(&address, "fake", "text", &fast()),
+        Err(OllamaError::Malformed(_))
+    ));
+}

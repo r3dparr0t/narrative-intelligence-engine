@@ -88,6 +88,21 @@ impl From<WorkspaceError> for ApiError {
             WorkspaceError::App(AppError::Store(StoreError::UnknownMembershipCandidate(_))) => {
                 Self::new(StatusCode::NOT_FOUND, "unknown_candidate", message)
             }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownEntityCandidate(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_entity_candidate", message)
+            }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownRelationCandidate(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_relation_candidate", message)
+            }
+            WorkspaceError::App(AppError::Store(StoreError::InvalidEntityOperation(_))) => {
+                Self::new(StatusCode::CONFLICT, "entity_conflict", message)
+            }
+            WorkspaceError::App(AppError::Entity(_)) => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message,
+                field: None,
+            },
             WorkspaceError::App(AppError::Store(StoreError::UnknownHypothesis(_))) => {
                 Self::new(StatusCode::NOT_FOUND, "unknown_hypothesis", message)
             }

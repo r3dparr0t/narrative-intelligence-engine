@@ -18,6 +18,7 @@ mod blob;
 mod codec;
 mod commit;
 mod continuity;
+mod entities;
 mod error;
 mod membership_candidates;
 mod schema;
@@ -30,6 +31,10 @@ pub use commit::{
     RevisionRecord, ScanCommit, ScanReceipt, TombstoneRecord,
 };
 pub use continuity::{HypothesisDocument, HypothesisRecord};
+pub use entities::{
+    EntityCandidateRecord, EntityRecord, MentionRecord, NewEntityCandidate, NewMention,
+    NewRelationCandidate, ProposalCounts, RelationCandidateRecord, RelationRecord,
+};
 pub use error::{IntegrityProblem, StoreError};
 pub use membership_candidates::{MembershipCandidateRecord, NewMembershipCandidate};
 pub use schema::SCHEMA_VERSION;

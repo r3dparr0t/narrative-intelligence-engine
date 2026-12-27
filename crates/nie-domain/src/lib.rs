@@ -19,6 +19,7 @@
 
 mod block;
 mod continuity;
+mod entity;
 mod evidence;
 mod hash;
 mod ids;
@@ -37,11 +38,16 @@ pub use continuity::{
     ContinuityBasis, ContinuityDecision, ContinuityError, ContinuityHypothesis,
     ContinuityJudgement, ContinuityKind, ContinuityRank, ReviewState,
 };
+pub use entity::{
+    CandidateDecision, Entity, EntityCandidateJudgement, EntityError, EntityKind, ProposalSource,
+    Relation, RelationCandidateJudgement,
+};
 pub use evidence::{EvidenceError, EvidenceFragments};
 pub use hash::{ContentHash, ContentHasher, HashAlgo};
 pub use ids::{
-    BlockId, DocumentId, HypothesisId, JudgementId, MembershipCandidateId, MembershipId,
-    RevisionId, SourceRootId, StoryId, StoryLinkId,
+    BlockId, DocumentId, EntityCandidateId, EntityId, HypothesisId, JudgementId,
+    MembershipCandidateId, MembershipId, RelationCandidateId, RelationId, RevisionId, SourceRootId,
+    StoryId, StoryLinkId,
 };
 pub use offset_map::{Fidelity, MappedSource, OffsetMap, OffsetMapError, SegmentSpec};
 pub use source::{DecodeError, DecodeFailure, DecodedSource, RawSource};

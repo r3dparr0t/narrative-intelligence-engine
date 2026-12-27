@@ -1158,3 +1158,127 @@ async fn membership_candidates_can_be_listed_accepted_and_rejected() {
     assert_eq!(memberships.len(), 1);
     assert_eq!(memberships[0]["role"], "frame");
 }
+
+#[tokio::test]
+async fn entity_candidates_can_be_extracted_listed_accepted_and_rejected() {
+    let fx = Fx::new();
+    let vault = fx.base.join("vault-entities");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(
+        vault.join("note.md"),
+        "---\ncharacter: ایرج\n---\nایرج به [[مشهد]] رفت.\n",
+    )
+    .unwrap();
+    fx.call(
+        "PUT",
+        "/api/vault",
+        Some(json!({ "path": vault.to_str().unwrap() })),
+    )
+    .await;
+    fx.call("POST", "/api/job/start", None).await;
+    assert!(fx.ws.jobs().wait_idle(Duration::from_secs(30)));
+
+    // Extraction is explicit; with no model chosen the deterministic
+    // candidates are stored and the report says why no model ran.
+    let (status, body) = fx
+        .call("POST", "/api/entities/extract", Some(json!({})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["extraction"]["model_error"]["code"], "no_model");
+    assert_eq!(body["extraction"]["entity_candidates_new"], 2, "{body}");
+
+    let (status, body) = fx.call("GET", "/api/entity-candidates", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let candidates = body["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2, "{body}");
+    let by_name = |name: &str| {
+        candidates
+            .iter()
+            .find(|candidate| candidate["name"] == name)
+            .unwrap_or_else(|| panic!("no candidate {name}: {body}"))
+    };
+    let iraj = by_name("ایرج");
+    assert_eq!(iraj["kind"], "character");
+    assert_eq!(iraj["mentions"][0]["evidence_text"], "ایرج");
+    assert_eq!(iraj["mentions"][0]["document_path"], "note.md");
+    let mashhad = by_name("مشهد");
+    assert_eq!(mashhad["kind"], "unknown");
+    assert_eq!(mashhad["mentions"][0]["source"], "wikilink");
+
+    // Unregistered kinds, anonymous judgements and unknown candidates
+    // are refused with stable codes.
+    let mashhad_id = mashhad["id"].as_i64().unwrap();
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/entity-candidates/{mashhad_id}/accept"),
+            Some(json!({ "kind": "hero" })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/entity-candidates/{mashhad_id}/accept"),
+            Some(json!({ "kind": "place", "decided_by": "  " })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+    let (status, body) = fx
+        .call("POST", "/api/entity-candidates/999/accept", Some(json!({})))
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_entity_candidate")
+    );
+
+    // Accept with a chosen kind; re-judging is a conflict. Reject the
+    // other; the accepted list shows exactly one entity.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/entity-candidates/{mashhad_id}/accept"),
+            Some(json!({ "kind": "place", "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["entity"]["label"], "مشهد");
+    assert_eq!(body["entity"]["kind"], "place");
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/entity-candidates/{mashhad_id}/reject"),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::CONFLICT, "entity_conflict")
+    );
+    let iraj_id = iraj["id"].as_i64().unwrap();
+    let (status, _) = fx
+        .call(
+            "POST",
+            &format!("/api/entity-candidates/{iraj_id}/reject"),
+            Some(json!({ "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = fx.call("GET", "/api/entities", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["entities"].as_array().unwrap().len(), 1);
+    assert_eq!(body["entities"][0]["label"], "مشهد");
+    let (status, body) = fx.call("GET", "/api/entity-candidates", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["candidates"].as_array().unwrap().len(), 0);
+    // No relation candidates without a model; co-occurrence proposes none.
+    let (status, body) = fx.call("GET", "/api/relation-candidates", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["candidates"].as_array().unwrap().len(), 0);
+}

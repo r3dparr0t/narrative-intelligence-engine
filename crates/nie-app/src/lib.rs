@@ -12,6 +12,7 @@ mod app;
 mod candidates;
 mod clock;
 mod continuity;
+mod entities;
 mod ids;
 mod jobs;
 mod membership_candidates;
@@ -22,6 +23,7 @@ mod workspace;
 
 pub use app::{App, AppConfig, AppError, IngestReport, ScanSettings};
 pub use clock::{Clock, SystemClock};
+pub use entities::{ExtractionModelError, ExtractionReport};
 pub use ids::{AppIds, RandomIds};
 pub use jobs::{ControlHandle, JobController, JobError, JobOutcome, JobState, JobStatus};
 pub use settings::{
@@ -34,14 +36,18 @@ pub use workspace::{Workspace, WorkspaceError};
 // Re-exported so the web layer can name story and continuity records without
 // depending on the domain crate.
 pub use nie_domain::{
-    BlockId, ContinuityBasis, ContinuityDecision, ContinuityJudgement, ContinuityKind,
-    ContinuityRank, DocumentId, DocumentLifecycle, HypothesisId, JudgementId,
+    BlockId, CandidateDecision, ContinuityBasis, ContinuityDecision, ContinuityJudgement,
+    ContinuityKind, ContinuityRank, DocumentId, DocumentLifecycle, Entity, EntityCandidateId,
+    EntityCandidateJudgement, EntityId, EntityKind, HypothesisId, JudgementId,
     MembershipCandidateDecision, MembershipCandidateId, MembershipCandidateJudgement,
-    MembershipCandidateSignal, MembershipId, MembershipRole, MembershipTarget, ReviewState, Story,
+    MembershipCandidateSignal, MembershipId, MembershipRole, MembershipTarget, ProposalSource,
+    Relation, RelationCandidateId, RelationCandidateJudgement, RelationId, ReviewState, Story,
     StoryId, StoryLink, StoryLinkId, StoryLinkKind, StoryMembership,
 };
 pub use nie_storage::{
-    HypothesisDocument, HypothesisRecord, MembershipCandidateRecord, StoreError, StoredBlock,
+    EntityCandidateRecord, EntityRecord, HypothesisDocument, HypothesisRecord,
+    MembershipCandidateRecord, MentionRecord, RelationCandidateRecord, RelationRecord, StoreError,
+    StoredBlock,
 };
 
 // Re-exported so the web layer can name the job's phases without depending on the ingest crate.

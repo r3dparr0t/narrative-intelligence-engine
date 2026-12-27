@@ -27,6 +27,7 @@ Canonical design documents live here, in git. The Dropbox folder `Narrative-Inte
 | `decisions/DEC-020.md` | Proposed: deterministic candidate generation in `nie-analysis`; `move_and_edit` from token similarity |
 | `decisions/DEC-021.md` | Proposed: story-aware search filtering — current members only, merge partners included, filter before the cap, hits annotated |
 | `decisions/DEC-022.md` | Proposed: story-membership candidates — deterministic signals, schema v4, pair resurface key, acceptance through the judgement gate |
+| `decisions/DEC-023.md` | Proposed: entity and relation candidates — deterministic signals and validated model proposals, schema v5, exact evidence, judgement-only acceptance |
 | `reviews/` | Implementation reviews and their resolutions |
 | `SEARCH_DESIGN.md`, `ROADMAP.md` | Not yet in git. Copy them unchanged from the Dropbox folder |
 

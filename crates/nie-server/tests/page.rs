@@ -264,3 +264,55 @@ fn the_page_has_a_membership_candidates_section() {
         );
     }
 }
+
+#[test]
+fn the_page_has_an_entities_section() {
+    for id in [
+        "entities-card",
+        "entities-extract-button",
+        "entities-status",
+        "entities-list",
+        "relations-list",
+        "relations-status",
+        "accepted-entities-list",
+    ] {
+        assert!(
+            PAGE.contains(&format!("id=\"{id}\"")),
+            "the page has no #{id}"
+        );
+    }
+    // Extraction is explicit, evidence is shown, accept carries a kind
+    // choice (entities) or an editable predicate (relations), and the
+    // controls are disabled while a job runs.
+    for endpoint in [
+        "/api/entities/extract",
+        "/api/entity-candidates",
+        "/api/relation-candidates",
+        "/api/entities",
+    ] {
+        assert!(PAGE.contains(endpoint), "the page never calls {endpoint}");
+    }
+    assert!(
+        PAGE.contains("entity-decide"),
+        "entity controls are not lockable"
+    );
+    assert!(PAGE.contains("ENTITY_KINDS"), "no kind choice on accept");
+    assert!(PAGE.contains("evidence_text"), "evidence is not shown");
+    for kind in [
+        "character",
+        "person",
+        "place",
+        "organization",
+        "object",
+        "event",
+        "concept",
+        "motif",
+        "document-world",
+        "unknown",
+    ] {
+        assert!(
+            PAGE.contains(&format!("kind_{kind}")),
+            "no localized name for kind {kind}"
+        );
+    }
+}

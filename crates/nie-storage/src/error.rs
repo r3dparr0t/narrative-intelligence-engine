@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use nie_domain::{
-    BlockId, BlockTreeError, DocumentId, HypothesisId, MembershipCandidateId, MembershipId,
-    RevisionId, SourceRootId, StoryId, StoryLinkId,
+    BlockId, BlockTreeError, DocumentId, EntityCandidateId, HypothesisId, MembershipCandidateId,
+    MembershipId, RelationCandidateId, RevisionId, SourceRootId, StoryId, StoryLinkId,
 };
 
 use crate::blob::BlobError;
@@ -99,6 +99,16 @@ pub enum StoreError {
     /// A story-membership candidate is not in the store.
     #[error("story-membership candidate {0} is not in the store")]
     UnknownMembershipCandidate(MembershipCandidateId),
+    /// An entity candidate is not in the store.
+    #[error("entity candidate {0} is not in the store")]
+    UnknownEntityCandidate(EntityCandidateId),
+    /// A relation candidate is not in the store.
+    #[error("relation candidate {0} is not in the store")]
+    UnknownRelationCandidate(RelationCandidateId),
+    /// The entity or relation judgement does not fit the current records
+    /// (already accepted, the same decision recorded twice, ...).
+    #[error("entity judgement refused: {0}")]
+    InvalidEntityOperation(String),
     /// A stored row could not be read back (corruption or a bug).
     #[error("corrupt row: {0}")]
     CorruptRow(String),

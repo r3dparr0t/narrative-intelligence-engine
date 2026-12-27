@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::StoreError;
 
 /// The schema version this build writes and understands (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// Version 1. Strict tables, foreign keys on, one live document per path, one revision per
 /// (document, hash). Blobs live outside the database, named by `content_hash`.
@@ -221,6 +221,146 @@ CREATE INDEX story_membership_candidate_judgement_candidate
     ON story_membership_candidate_judgement (candidate_id, created_at);
 ";
 
+/// Version 5. Entity and relation candidates (DEC-023): deterministic
+/// signals and a model propose, with exact evidence mentions; only a
+/// recorded human judgement creates an `entity` or `relation` row.
+/// The entity resurface key is (normalized_name, kind), with a rejected
+/// name suppressing every kind; the relation resurface key is the
+/// normalized (subject, predicate, object) triple. Judgements are
+/// append-only, beside the earlier judgement tables in shape. Evidence
+/// spans are raw byte offsets into the named revision; the quoted text
+/// is the exact decoded fragment of that span.
+const V5: &str = "
+CREATE TABLE entity (
+    entity_id       TEXT PRIMARY KEY,
+    canonical_label TEXT NOT NULL,
+    normalized_name TEXT NOT NULL,
+    kind            TEXT NOT NULL CHECK (kind IN
+                        ('character', 'person', 'place', 'organization', 'object',
+                         'event', 'concept', 'motif', 'document-world', 'unknown')),
+    created_at      INTEGER NOT NULL,
+    UNIQUE (normalized_name, kind)
+) STRICT;
+
+CREATE TABLE entity_candidate (
+    candidate_id    INTEGER PRIMARY KEY,
+    name            TEXT NOT NULL,
+    normalized_name TEXT NOT NULL,
+    kind            TEXT NOT NULL CHECK (kind IN
+                        ('character', 'person', 'place', 'organization', 'object',
+                         'event', 'concept', 'motif', 'document-world', 'unknown')),
+    source          TEXT NOT NULL CHECK (source IN ('wikilink', 'frontmatter', 'model')),
+    model_name      TEXT,
+    review_state    TEXT NOT NULL CHECK (review_state IN
+                        ('unreviewed', 'accepted', 'rejected', 'needs_more_evidence')),
+    entity_id       TEXT REFERENCES entity (entity_id),
+    created_at      INTEGER NOT NULL,
+    UNIQUE (normalized_name, kind),
+    CHECK ((review_state = 'accepted') = (entity_id IS NOT NULL))
+) STRICT;
+CREATE INDEX entity_candidate_state ON entity_candidate (review_state, candidate_id);
+CREATE INDEX entity_candidate_name ON entity_candidate (normalized_name);
+
+CREATE TABLE entity_mention (
+    mention_id    INTEGER PRIMARY KEY,
+    candidate_id  INTEGER NOT NULL REFERENCES entity_candidate (candidate_id),
+    document_id   TEXT NOT NULL REFERENCES document (document_id),
+    revision_id   TEXT NOT NULL REFERENCES revision (revision_id),
+    block_id      INTEGER REFERENCES parsed_block (block_id),
+    raw_start     INTEGER NOT NULL CHECK (raw_start >= 0),
+    raw_end       INTEGER NOT NULL CHECK (raw_end > raw_start),
+    surface_form  TEXT NOT NULL,
+    evidence_text TEXT NOT NULL,
+    source        TEXT NOT NULL CHECK (source IN ('wikilink', 'frontmatter', 'model')),
+    created_at    INTEGER NOT NULL,
+    UNIQUE (candidate_id, revision_id, raw_start, raw_end, source)
+) STRICT;
+CREATE INDEX entity_mention_candidate ON entity_mention (candidate_id, mention_id);
+
+CREATE TABLE entity_candidate_judgement (
+    judgement_id            TEXT PRIMARY KEY,
+    candidate_id            INTEGER NOT NULL
+                                REFERENCES entity_candidate (candidate_id),
+    decision                TEXT NOT NULL CHECK (decision IN ('accept', 'reject')),
+    kind                    TEXT CHECK (kind IN
+                                ('character', 'person', 'place', 'organization', 'object',
+                                 'event', 'concept', 'motif', 'document-world', 'unknown')),
+    entity_id               TEXT REFERENCES entity (entity_id),
+    decided_by              TEXT NOT NULL,
+    reason                  TEXT,
+    supersedes_judgement_id TEXT REFERENCES entity_candidate_judgement (judgement_id),
+    created_at              INTEGER NOT NULL,
+    CHECK ((decision = 'accept') = (kind IS NOT NULL)),
+    CHECK ((decision = 'accept') = (entity_id IS NOT NULL))
+) STRICT;
+CREATE INDEX entity_candidate_judgement_candidate
+    ON entity_candidate_judgement (candidate_id, created_at);
+
+CREATE TABLE relation (
+    relation_id         TEXT PRIMARY KEY,
+    subject_name        TEXT NOT NULL,
+    subject_normalized  TEXT NOT NULL,
+    predicate           TEXT NOT NULL,
+    predicate_normalized TEXT NOT NULL,
+    object_name         TEXT NOT NULL,
+    object_normalized   TEXT NOT NULL,
+    created_at          INTEGER NOT NULL,
+    UNIQUE (subject_normalized, predicate_normalized, object_normalized)
+) STRICT;
+
+CREATE TABLE relation_candidate (
+    candidate_id         INTEGER PRIMARY KEY,
+    subject_name         TEXT NOT NULL,
+    subject_normalized   TEXT NOT NULL,
+    predicate            TEXT NOT NULL,
+    predicate_normalized TEXT NOT NULL,
+    object_name          TEXT NOT NULL,
+    object_normalized    TEXT NOT NULL,
+    source               TEXT NOT NULL CHECK (source IN ('wikilink', 'frontmatter', 'model')),
+    model_name           TEXT,
+    review_state         TEXT NOT NULL CHECK (review_state IN
+                             ('unreviewed', 'accepted', 'rejected', 'needs_more_evidence')),
+    relation_id          TEXT REFERENCES relation (relation_id),
+    created_at           INTEGER NOT NULL,
+    UNIQUE (subject_normalized, predicate_normalized, object_normalized),
+    CHECK ((review_state = 'accepted') = (relation_id IS NOT NULL))
+) STRICT;
+CREATE INDEX relation_candidate_state ON relation_candidate (review_state, candidate_id);
+
+CREATE TABLE relation_evidence (
+    evidence_id   INTEGER PRIMARY KEY,
+    candidate_id  INTEGER NOT NULL REFERENCES relation_candidate (candidate_id),
+    document_id   TEXT NOT NULL REFERENCES document (document_id),
+    revision_id   TEXT NOT NULL REFERENCES revision (revision_id),
+    block_id      INTEGER REFERENCES parsed_block (block_id),
+    raw_start     INTEGER NOT NULL CHECK (raw_start >= 0),
+    raw_end       INTEGER NOT NULL CHECK (raw_end > raw_start),
+    surface_form  TEXT NOT NULL,
+    evidence_text TEXT NOT NULL,
+    source        TEXT NOT NULL CHECK (source IN ('wikilink', 'frontmatter', 'model')),
+    created_at    INTEGER NOT NULL,
+    UNIQUE (candidate_id, revision_id, raw_start, raw_end, source)
+) STRICT;
+CREATE INDEX relation_evidence_candidate ON relation_evidence (candidate_id, evidence_id);
+
+CREATE TABLE relation_candidate_judgement (
+    judgement_id            TEXT PRIMARY KEY,
+    candidate_id            INTEGER NOT NULL
+                                REFERENCES relation_candidate (candidate_id),
+    decision                TEXT NOT NULL CHECK (decision IN ('accept', 'reject')),
+    predicate               TEXT,
+    relation_id             TEXT REFERENCES relation (relation_id),
+    decided_by              TEXT NOT NULL,
+    reason                  TEXT,
+    supersedes_judgement_id TEXT REFERENCES relation_candidate_judgement (judgement_id),
+    created_at              INTEGER NOT NULL,
+    CHECK ((decision = 'accept') = (predicate IS NOT NULL)),
+    CHECK ((decision = 'accept') = (relation_id IS NOT NULL))
+) STRICT;
+CREATE INDEX relation_candidate_judgement_candidate
+    ON relation_candidate_judgement (candidate_id, created_at);
+";
+
 /// Bring the database to [`SCHEMA_VERSION`]. A database from a newer build is refused, and
 /// each migration runs in one transaction together with the version bump. Existing
 /// databases upgrade in place; migrations only add tables, never rewrite stored facts.
@@ -254,6 +394,12 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
         let transaction = connection.unchecked_transaction()?;
         transaction.execute_batch(V4)?;
         transaction.execute_batch("PRAGMA user_version = 4;")?;
+        transaction.commit()?;
+    }
+    if found < 5 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(V5)?;
+        transaction.execute_batch("PRAGMA user_version = 5;")?;
         transaction.commit()?;
     }
     Ok(())

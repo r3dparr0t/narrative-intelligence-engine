@@ -111,6 +111,9 @@ pub enum AppError {
     /// A story record could not be built (empty label, anonymous judgement, ...).
     #[error("story refused: {0}")]
     Story(#[from] nie_domain::StoryError),
+    /// An entity or relation record could not be built (empty name or predicate, ...).
+    #[error("entity refused: {0}")]
+    Entity(#[from] nie_domain::EntityError),
     /// No vault is registered with this id.
     #[error("no vault is registered with id {0}")]
     UnknownVault(SourceRootId),
@@ -208,7 +211,7 @@ fn prepare(content: FileContent, parser: &ParserConfig) -> Result<Prepared, AppE
                 RevisionStatus::BinarySuspect => {
                     RevisionPayload::BinarySuspect { raw: failure.raw }
                 }
-                    _ => RevisionPayload::Undecodable { raw: failure.raw },
+                _ => RevisionPayload::Undecodable { raw: failure.raw },
             })),
         },
     }

@@ -130,6 +130,9 @@ Fields:
 - `created_at`, `updated_at`.
 
 Entity identity can remain unresolved. Do not force every mention into a canonical entity.
+Implemented (DEC-023, proposed) as schema v5: `entity` rows are created only by a
+recorded human judgement accepting an `entity_candidate`; kinds are the registered
+set above, and the author may choose the kind at accept time.
 
 ### 2.5 Mention
 
@@ -147,6 +150,9 @@ Fields:
 - `confidence`.
 
 A mention may link to zero, one, or several entity candidates. A mention is never turned into a claim or entity by mutation; a claim is a separate record whose evidence includes the mention's span *(contract K2)*.
+Implemented (DEC-023, proposed): `entity_mention` rows carry document, revision,
+block, raw offsets, surface form and the exact evidence fragment; mentions
+accumulate on pending and accepted candidates, never on a rejected one.
 
 ### 2.6 EntityLabel / AliasCandidate
 
@@ -200,6 +206,10 @@ Examples:
 - `CONTRADICTS`.
 
 Use a controlled predicate registry. User-defined predicates should include a description and directionality semantics.
+Implemented (DEC-023, proposed) in part: `relation_candidate`/`relation` rows with
+exact evidence and judgement history; the predicate is for now the model's
+free-text label, editable by the author at accept time, not yet a controlled
+registry. Polarity, modality, time and perspective are not stored yet.
 
 ### 3.2 Evidence
 

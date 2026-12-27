@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use nie_domain::SourceRootId;
 use nie_search::{InvertedIndex, SearchResults};
@@ -11,10 +13,16 @@ use crate::search::{build_index, current_key, run, story_scope, IndexKey};
 use crate::settings::{load_or_default, save_settings, Language, Settings, SettingsError};
 use crate::story::{HumanJudgement, StoryView};
 use nie_domain::{
-    ContinuityJudgement, HypothesisId, MembershipCandidateId, MembershipRole, MembershipTarget,
+    ContinuityJudgement, Entity, EntityCandidateId, EntityKind, HypothesisId,
+    MembershipCandidateId, MembershipRole, MembershipTarget, Relation, RelationCandidateId,
     ReviewState, Story, StoryId, StoryMembership,
 };
-use nie_storage::{HypothesisRecord, MembershipCandidateRecord};
+use nie_storage::{
+    EntityCandidateRecord, EntityRecord, HypothesisRecord, MembershipCandidateRecord,
+    RelationCandidateRecord, RelationRecord,
+};
+
+use crate::entities::ExtractionReport;
 
 /// Why a workspace request was refused.
 #[derive(Debug, thiserror::Error)]
@@ -63,6 +71,11 @@ pub struct Workspace {
     /// The derived search index and what it was built from (DEC-017). Rebuilt whenever
     /// the key changes; never authoritative.
     search_cache: Mutex<Option<(IndexKey, Arc<InvertedIndex>)>>,
+    /// An entity/relation extraction is running (DEC-023). It runs on its
+    /// own store connection so the page stays responsive while a model
+    /// thinks; judgement writes and job starts refuse meanwhile, and
+    /// extraction itself refuses while a job runs.
+    extracting: AtomicBool,
 }
 
 impl Workspace {
@@ -91,6 +104,7 @@ impl Workspace {
             }),
             jobs: JobController::new(),
             search_cache: Mutex::new(None),
+            extracting: AtomicBool::new(false),
         })
     }
 
@@ -225,6 +239,11 @@ impl Workspace {
 
     /// Start the analysis job on the active vault. Returns the job's number.
     pub fn start_job(&self) -> Result<u64, WorkspaceError> {
+        if self.extracting.load(Ordering::SeqCst) {
+            return Err(WorkspaceError::Locked {
+                what: "analysis job",
+            });
+        }
         let state = self.lock();
         let vault = state
             .settings
@@ -320,7 +339,7 @@ impl Workspace {
         apply: impl FnOnce(&mut App) -> Result<T, AppError>,
     ) -> Result<T, WorkspaceError> {
         let mut state = self.lock();
-        if self.jobs.is_busy() {
+        if self.jobs.is_busy() || self.extracting.load(Ordering::SeqCst) {
             return Err(WorkspaceError::Locked { what: "judgements" });
         }
         Ok(apply(&mut state.app)?)
@@ -462,5 +481,146 @@ impl Workspace {
         include_superseded: bool,
     ) -> Result<Vec<StoryMembership>, WorkspaceError> {
         Ok(self.lock().app.memberships_of(story, include_superseded)?)
+    }
+
+    /// Entity candidates with judging context (DEC-023). Read-only, so it
+    /// answers while a job runs, like hypotheses.
+    pub fn entity_candidates(
+        &self,
+        state: Option<ReviewState>,
+    ) -> Result<Vec<EntityCandidateRecord>, WorkspaceError> {
+        Ok(self.lock().app.entity_candidates(state)?)
+    }
+
+    /// Relation candidates with judging context (DEC-023). Read-only.
+    pub fn relation_candidates(
+        &self,
+        state: Option<ReviewState>,
+    ) -> Result<Vec<RelationCandidateRecord>, WorkspaceError> {
+        Ok(self.lock().app.relation_candidates(state)?)
+    }
+
+    /// Accepted entities with mention counts (DEC-023). Read-only.
+    pub fn entities(&self) -> Result<Vec<EntityRecord>, WorkspaceError> {
+        Ok(self.lock().app.entities()?)
+    }
+
+    /// Accepted relations with evidence counts (DEC-023). Read-only.
+    pub fn relations(&self) -> Result<Vec<RelationRecord>, WorkspaceError> {
+        Ok(self.lock().app.relations()?)
+    }
+
+    /// Run entity/relation extraction on the active vault (DEC-023):
+    /// deterministic proposals always, model proposals when a model is
+    /// chosen and Ollama answers. Explicit and author-triggered, never
+    /// part of ingest. Locked while a job runs, and judgement writes
+    /// and job starts are locked while it runs; it works on its own
+    /// store connection so state polling stays responsive while a model
+    /// thinks. A model failure is reported in the report, with the
+    /// deterministic candidates stored either way.
+    pub fn extract_entities(&self) -> Result<ExtractionReport, WorkspaceError> {
+        let (vault, settings) = {
+            let state = self.lock();
+            if self.jobs.is_busy() {
+                return Err(WorkspaceError::Locked {
+                    what: "entity extraction",
+                });
+            }
+            let vault = state
+                .settings
+                .active_vault
+                .ok_or(WorkspaceError::NoActiveVault)?;
+            (vault, state.settings.clone())
+        };
+        if self
+            .extracting
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(WorkspaceError::Locked {
+                what: "entity extraction",
+            });
+        }
+        struct ExtractingGuard<'a>(&'a AtomicBool);
+        impl Drop for ExtractingGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _guard = ExtractingGuard(&self.extracting);
+
+        // Resolve where Ollama is only when a model is chosen: the
+        // configured address, else discovery like the settings probe.
+        let ollama = match &settings.ollama.model {
+            None => None,
+            Some(model) => {
+                let env_host = std::env::var("OLLAMA_HOST").ok();
+                let candidates = nie_ollama::candidate_addresses(
+                    settings.ollama.address.as_deref(),
+                    env_host.as_deref(),
+                );
+                let timeouts = nie_ollama::Timeouts {
+                    connect: Duration::from_secs(2),
+                    read: Duration::from_secs(5),
+                };
+                match nie_ollama::discover(&candidates, &timeouts) {
+                    nie_ollama::Discovery::Found { address, .. } => Some((address, model.clone())),
+                    nie_ollama::Discovery::NotFound { .. } => {
+                        // Hand extraction the first candidate so its report
+                        // carries the unreachable-model error with counts.
+                        candidates
+                            .into_iter()
+                            .next()
+                            .map(|address| (address, model.clone()))
+                    }
+                }
+            }
+        };
+        let mut app = App::open(self.config.clone())?;
+        Ok(app.extract_entity_candidates(
+            vault,
+            ollama
+                .as_ref()
+                .map(|(address, model)| (address.as_str(), model.as_str())),
+        )?)
+    }
+
+    /// Accept an entity candidate with a recorded judgement (DEC-023).
+    /// Locked while a job runs, like other judgement writes.
+    pub fn accept_entity_candidate(
+        &self,
+        candidate: EntityCandidateId,
+        kind: Option<EntityKind>,
+        judgement: &HumanJudgement,
+    ) -> Result<Entity, WorkspaceError> {
+        self.judgement_write(|app| app.accept_entity_candidate(candidate, kind, judgement))
+    }
+
+    /// Reject an entity candidate: the name does not resurface.
+    pub fn reject_entity_candidate(
+        &self,
+        candidate: EntityCandidateId,
+        judgement: &HumanJudgement,
+    ) -> Result<(), WorkspaceError> {
+        self.judgement_write(|app| app.reject_entity_candidate(candidate, judgement))
+    }
+
+    /// Accept a relation candidate, optionally editing its predicate.
+    pub fn accept_relation_candidate(
+        &self,
+        candidate: RelationCandidateId,
+        predicate: Option<String>,
+        judgement: &HumanJudgement,
+    ) -> Result<Relation, WorkspaceError> {
+        self.judgement_write(|app| app.accept_relation_candidate(candidate, predicate, judgement))
+    }
+
+    /// Reject a relation candidate: the triple does not resurface.
+    pub fn reject_relation_candidate(
+        &self,
+        candidate: RelationCandidateId,
+        judgement: &HumanJudgement,
+    ) -> Result<(), WorkspaceError> {
+        self.judgement_write(|app| app.reject_relation_candidate(candidate, judgement))
     }
 }

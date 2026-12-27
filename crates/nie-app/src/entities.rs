@@ -1,0 +1,773 @@
+//! Entity and relation candidate extraction (DEC-023).
+//!
+//! Deterministic signals first, model second, candidates only:
+//!
+//! * wikilink/embed targets and frontmatter values under entity keys
+//!   propose entity candidates with the exact source fragment as
+//!   evidence;
+//! * the configured Ollama model, only when the author explicitly runs
+//!   extraction, proposes entities and relations as strict JSON. Model
+//!   output is untrusted: a proposal whose evidence quote is not an
+//!   exact substring of a source block, or whose name does not appear
+//!   exactly in its evidence, is discarded and counted, never stored.
+//!   A relation's evidence must contain both names exactly.
+//!   Co-occurrence alone proposes no relation.
+//!
+//! Nothing is accepted here. Acceptance is a recorded human judgement
+//! (DEC-019 pattern); a rejected name or relation does not resurface.
+//! Extraction is bounded and author-triggered, never silent on ingest:
+//! at most [`MAX_EXTRACTION_DOCUMENTS`] live documents of the active
+//! vault, [`MAX_CHUNKS_PER_DOCUMENT`] chunks of about [`CHUNK_CHARS`]
+//! characters each, and [`MAX_PROPOSALS_PER_CHUNK`] proposals of each
+//! kind per chunk are considered.
+
+use std::time::Duration;
+
+use nie_analysis::name_key;
+use nie_domain::{
+    BlockId, BlockKind, CandidateDecision, DecodedSource, DocumentId, DocumentLifecycle, Entity,
+    EntityCandidateId, EntityKind, ProposalSource, Relation, RelationCandidateId, ReviewState,
+    RevisionId, SourceRootId,
+};
+use nie_ollama::{generate, OllamaError, Timeouts};
+use nie_storage::{
+    EntityCandidateRecord, EntityRecord, NewEntityCandidate, NewMention, NewRelationCandidate,
+    ProposalCounts, RelationCandidateRecord, RelationRecord, StoredBlock, StoredDocument,
+};
+use serde_json::Value;
+
+use crate::app::{App, AppError};
+use crate::story::HumanJudgement;
+
+/// Live documents one extraction run considers at most.
+pub const MAX_EXTRACTION_DOCUMENTS: usize = 200;
+/// Model chunks per document at most.
+pub const MAX_CHUNKS_PER_DOCUMENT: usize = 20;
+/// Approximate characters per model chunk (whole blocks only).
+pub const CHUNK_CHARS: usize = 4000;
+/// Entity (and relation) proposals considered per chunk at most.
+pub const MAX_PROPOSALS_PER_CHUNK: usize = 50;
+/// Longest name or predicate considered.
+pub const MAX_NAME_CHARS: usize = 80;
+/// Longest evidence quote considered.
+pub const MAX_EVIDENCE_CHARS: usize = 500;
+
+/// Why the model part of an extraction did not run or stopped. The
+/// deterministic part still ran; its candidates are stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractionModelError {
+    /// Stable code for the page to localize (`no_model`,
+    /// `model_unreachable`, `model_http`, `model_malformed`).
+    pub code: &'static str,
+    /// Detail for the author.
+    pub message: String,
+}
+
+/// What one extraction run did.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ExtractionReport {
+    /// Live documents considered.
+    pub documents_scanned: usize,
+    /// Live documents beyond the bound, not considered.
+    pub truncated_documents: usize,
+    /// Deterministic proposals collected (wikilink/frontmatter).
+    pub deterministic_proposals: usize,
+    /// Valid model proposals (entities plus relations).
+    pub model_proposals: usize,
+    /// Model chunks sent.
+    pub model_chunks: usize,
+    /// Model proposals discarded by evidence/shape validation.
+    pub discarded: usize,
+    /// Model chunks whose answer was not the required JSON shape.
+    pub malformed_chunks: usize,
+    /// Entity candidates newly created.
+    pub entity_candidates_new: usize,
+    /// Relation candidates newly created.
+    pub relation_candidates_new: usize,
+    /// Evidence mentions newly added.
+    pub mentions_added: usize,
+    /// Proposals suppressed by an earlier judgement.
+    pub suppressed: usize,
+    /// The model used, when one was.
+    pub model: Option<String>,
+    /// Why the model part did not run or stopped, when it did not finish.
+    pub model_error: Option<ExtractionModelError>,
+}
+
+/// One text block as model extraction sees it: exact source text and the
+/// raw offset it starts at, so an evidence quote found inside it names
+/// exact raw bytes.
+struct ModelBlock {
+    text: String,
+    raw_start: u64,
+    block_id: Option<BlockId>,
+}
+
+/// One live document prepared for extraction.
+struct DocData {
+    document_id: DocumentId,
+    revision_id: RevisionId,
+    deterministic: Vec<NewEntityCandidate>,
+    model_blocks: Vec<ModelBlock>,
+}
+
+/// The kind a frontmatter key implies, when it names entities at all.
+/// Other keys (title, date, tags, status, ...) propose nothing: their
+/// values are metadata about the note, not names of things in it.
+fn frontmatter_kind(key: &str) -> Option<EntityKind> {
+    Some(match key.trim().to_lowercase().as_str() {
+        "character" | "characters" | "شخصیت" | "شخصیت‌ها" => EntityKind::Character,
+        "person" | "people" | "author" | "شخص" | "نویسنده" => EntityKind::Person,
+        "place" | "places" | "location" | "مکان" | "جا" => EntityKind::Place,
+        "organization" | "organisation" | "سازمان" => EntityKind::Organization,
+        "object" | "objects" | "شیء" | "چیز" => EntityKind::Object,
+        "event" | "events" | "رویداد" => EntityKind::Event,
+        "concept" | "concepts" | "مفهوم" => EntityKind::Concept,
+        "entity" | "entities" | "موجودیت" => EntityKind::Unknown,
+        _ => return None,
+    })
+}
+
+/// A wikilink-ish reference reduced to the name it names: brackets,
+/// alias, heading, block reference, path prefix and `.md` stripped.
+fn reference_name(text: &str) -> String {
+    let text = text.trim();
+    let text = text
+        .strip_prefix("[[")
+        .and_then(|rest| rest.strip_suffix("]]"))
+        .unwrap_or(text);
+    let text = text.split('|').next().unwrap_or(text);
+    let text = text.split('#').next().unwrap_or(text);
+    let text = text.split('^').next().unwrap_or(text);
+    let text = text.rsplit('/').next().unwrap_or(text);
+    text.strip_suffix(".md").unwrap_or(text).trim().to_string()
+}
+
+/// Whether a proposed name is worth queueing: readable, bounded, and not
+/// a date, a bare number, or a URL (daily-note links and the like).
+fn usable_name(name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
+        return false;
+    }
+    if name.contains("://") || name.contains('\n') {
+        return false;
+    }
+    if !name.chars().any(|c| c.is_alphabetic()) {
+        return false;
+    }
+    // A date-shaped name (2026-12-27) is a daily note, not an entity.
+    let digits = name.chars().filter(|c| c.is_ascii_digit()).count();
+    !(digits >= 6
+        && name
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '-' || c == '/'))
+}
+
+/// The stored block with exactly this span, when the stored parse has it.
+fn stored_block_id(blocks: &[StoredBlock], raw_start: u64, raw_end: u64) -> Option<BlockId> {
+    blocks
+        .iter()
+        .find(|block| block.raw_start == raw_start as i64 && block.raw_end == raw_end as i64)
+        .map(|block| block.block_id)
+}
+
+/// Prepare one live document: deterministic proposals from its stored
+/// parse, and its text blocks for the model. A missing parse means no
+/// deterministic signals and no model blocks, never a failed run.
+fn prepare_document(app: &App, document: &StoredDocument) -> Option<DocData> {
+    let raw = app.store().raw_bytes(document.active_revision).ok()?;
+    let source = DecodedSource::decode(raw).ok()?;
+    let stored_blocks = app
+        .store()
+        .blocks_of_document(document.document_id)
+        .unwrap_or_default();
+    let mut deterministic = Vec::new();
+    let mut model_blocks = Vec::new();
+    let Ok(Some(parsed)) = app
+        .store()
+        .load_parse(document.active_revision, app.parser_version())
+    else {
+        return Some(DocData {
+            document_id: document.document_id,
+            revision_id: document.active_revision,
+            deterministic,
+            model_blocks,
+        });
+    };
+
+    let mut propose = |name: String,
+                       kind: EntityKind,
+                       source_kind: ProposalSource,
+                       raw_start: u64,
+                       raw_end: u64,
+                       evidence_text: String| {
+        if !usable_name(&name) || !evidence_text.contains(&name) {
+            return;
+        }
+        deterministic.push(NewEntityCandidate {
+            normalized_name: name_key(&name),
+            name: name.clone(),
+            kind,
+            source: source_kind,
+            model_name: None,
+            mention: NewMention {
+                document_id: document.document_id,
+                revision_id: document.active_revision,
+                block_id: stored_block_id(&stored_blocks, raw_start, raw_end),
+                raw_start,
+                raw_end,
+                surface_form: name,
+                evidence_text,
+                source: source_kind,
+            },
+        });
+    };
+
+    for block in parsed.tree().blocks() {
+        match block.kind() {
+            BlockKind::Frontmatter { fields } => {
+                for field in fields {
+                    let Some(kind) = frontmatter_kind(&field.key) else {
+                        continue;
+                    };
+                    for value in &field.values {
+                        let name = reference_name(&value.text);
+                        propose(
+                            name,
+                            kind,
+                            ProposalSource::Frontmatter,
+                            value.span.start(),
+                            value.span.end(),
+                            value.text.clone(),
+                        );
+                    }
+                }
+            }
+            BlockKind::Paragraph
+            | BlockKind::Heading { .. }
+            | BlockKind::ListItem
+            | BlockKind::Quote => {
+                if let Ok(text) = source.text_of_raw(block.span()) {
+                    if !text.trim().is_empty() {
+                        model_blocks.push(ModelBlock {
+                            text: text.to_string(),
+                            raw_start: block.span().start(),
+                            block_id: stored_block_id(
+                                &stored_blocks,
+                                block.span().start(),
+                                block.span().end(),
+                            ),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        // Wikilinks and embeds are inline children of text blocks. An
+        // embed of a media file names a file, not an entity.
+        for child in block.children() {
+            let (target, is_embed) = match child.kind() {
+                BlockKind::Wikilink(target) => (target, false),
+                BlockKind::Embed(target) => (target, true),
+                _ => continue,
+            };
+            if target.target.trim().is_empty() {
+                continue;
+            }
+            if is_embed {
+                let lower = target.target.to_lowercase();
+                if [
+                    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".mp3", ".mp4", ".pdf",
+                ]
+                .iter()
+                .any(|extension| lower.ends_with(extension))
+                {
+                    continue;
+                }
+            }
+            let name = reference_name(&target.target);
+            if let Ok(evidence) = source.text_of_raw(child.span()) {
+                propose(
+                    name,
+                    EntityKind::Unknown,
+                    ProposalSource::Wikilink,
+                    child.span().start(),
+                    child.span().end(),
+                    evidence.to_string(),
+                );
+            }
+        }
+    }
+    Some(DocData {
+        document_id: document.document_id,
+        revision_id: document.active_revision,
+        deterministic,
+        model_blocks,
+    })
+}
+
+/// Whole blocks grouped into chunks of about [`CHUNK_CHARS`] characters.
+/// The join is prompt-only; evidence is validated per block, so no
+/// synthetic text can become evidence.
+fn chunks(blocks: &[ModelBlock]) -> Vec<Vec<&ModelBlock>> {
+    let mut out: Vec<Vec<&ModelBlock>> = Vec::new();
+    let mut current: Vec<&ModelBlock> = Vec::new();
+    let mut size = 0usize;
+    for block in blocks {
+        if !current.is_empty() && size + block.text.chars().count() > CHUNK_CHARS {
+            out.push(std::mem::take(&mut current));
+            size = 0;
+            if out.len() >= MAX_CHUNKS_PER_DOCUMENT {
+                return out;
+            }
+        }
+        size += block.text.chars().count();
+        current.push(block);
+    }
+    if !current.is_empty() && out.len() < MAX_CHUNKS_PER_DOCUMENT {
+        out.push(current);
+    }
+    out
+}
+
+fn prompt(chunk_text: &str) -> String {
+    format!(
+        "Extract named entities and relations from the note text below. \
+         The text may be Persian or English; Persian names have no capital letters, \
+         so rely on meaning, not capitalization.\n\
+         Answer with JSON only, exactly this shape:\n\
+         {{\"entities\":[{{\"name\":\"...\",\"kind\":\"character|person|place|organization|object|event|concept|motif|document-world|unknown\",\"evidence\":\"...\"}}],\
+         \"relations\":[{{\"subject\":\"...\",\"predicate\":\"...\",\"object\":\"...\",\"evidence\":\"...\"}}]}}\n\
+         Rules: every evidence value must be copied exactly, character for character, \
+         from the text below; an entity name must appear exactly inside its evidence; \
+         a relation evidence must contain both the subject and the object exactly; \
+         the predicate is a short phrase in the language of the text; \
+         do not invent names that are not in the text; \
+         if there is nothing to extract, answer {{\"entities\":[],\"relations\":[]}}.\n\
+         Text:\n{chunk_text}"
+    )
+}
+
+/// Find an evidence quote inside one of the chunk's blocks, exactly.
+/// Returns the mention to store, or `None` when the quote is not an
+/// exact substring of any source block (synthetic evidence is refused).
+fn evidence_mention(
+    document: &DocData,
+    chunk: &[&ModelBlock],
+    evidence: &str,
+    surface_form: &str,
+) -> Option<NewMention> {
+    if evidence.is_empty() || evidence.chars().count() > MAX_EVIDENCE_CHARS {
+        return None;
+    }
+    for block in chunk {
+        if let Some(index) = block.text.find(evidence) {
+            let raw_start = block.raw_start + index as u64;
+            return Some(NewMention {
+                document_id: document.document_id,
+                revision_id: document.revision_id,
+                block_id: block.block_id,
+                raw_start,
+                raw_end: raw_start + evidence.len() as u64,
+                surface_form: surface_form.to_string(),
+                evidence_text: evidence.to_string(),
+                source: ProposalSource::Model,
+            });
+        }
+    }
+    None
+}
+
+fn text_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str).map(str::trim)
+}
+
+impl App {
+    /// Run entity/relation extraction over the live documents of one
+    /// vault: deterministic proposals always, model proposals when
+    /// `ollama` names an address and a chosen model. Explicit and
+    /// author-triggered; ingest never calls this. A model failure is
+    /// reported in the report and never discards the deterministic
+    /// candidates, which are stored either way. Nothing is accepted.
+    pub fn extract_entity_candidates(
+        &mut self,
+        vault: SourceRootId,
+        ollama: Option<(&str, &str)>,
+    ) -> Result<ExtractionReport, AppError> {
+        if !self
+            .store()
+            .roots()?
+            .iter()
+            .any(|root| root.source_root_id == vault)
+        {
+            return Err(AppError::UnknownVault(vault));
+        }
+        let live: Vec<StoredDocument> = self
+            .store()
+            .documents(vault)?
+            .into_iter()
+            .filter(|document| document.lifecycle == DocumentLifecycle::Live)
+            .collect();
+        let mut report = ExtractionReport {
+            truncated_documents: live.len().saturating_sub(MAX_EXTRACTION_DOCUMENTS),
+            ..ExtractionReport::default()
+        };
+        let mut documents = Vec::new();
+        for document in live.iter().take(MAX_EXTRACTION_DOCUMENTS) {
+            if let Some(prepared) = prepare_document(self, document) {
+                report.documents_scanned += 1;
+                documents.push(prepared);
+            }
+        }
+
+        // Specific-kind proposals are inserted before unknown-kind
+        // ones, so a character/place candidate absorbs the unknown
+        // wikilink or relation-name proposal for the same name instead
+        // of queueing twice. Deterministic proposals are stored even
+        // when the model part fails.
+        let mut model_entities: Vec<NewEntityCandidate> = Vec::new();
+        let mut model_relations: Vec<NewRelationCandidate> = Vec::new();
+        match ollama {
+            None => {
+                report.model_error = Some(ExtractionModelError {
+                    code: "no_model",
+                    message: "no Ollama model is chosen; deterministic candidates only".to_string(),
+                });
+            }
+            Some((address, model)) => {
+                report.model = Some(model.to_string());
+                let timeouts = Timeouts {
+                    connect: Duration::from_secs(2),
+                    read: Duration::from_secs(180),
+                };
+                'documents: for document in &documents {
+                    for chunk in chunks(&document.model_blocks) {
+                        let chunk_text = chunk
+                            .iter()
+                            .map(|block| block.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                        report.model_chunks += 1;
+                        let answer = match generate(address, model, &prompt(&chunk_text), &timeouts)
+                        {
+                            Ok(answer) => answer,
+                            Err(error) => {
+                                report.model_error = Some(match error {
+                                    OllamaError::Http { status } => ExtractionModelError {
+                                        code: "model_http",
+                                        message: format!(
+                                            "Ollama answered HTTP {status} for model {model} \
+                                             (is it installed?)"
+                                        ),
+                                    },
+                                    OllamaError::Malformed(reason) => ExtractionModelError {
+                                        code: "model_malformed",
+                                        message: format!(
+                                            "Ollama's answer was not understood: {reason}"
+                                        ),
+                                    },
+                                    other => ExtractionModelError {
+                                        code: "model_unreachable",
+                                        message: format!(
+                                            "Ollama did not answer at {address}: {other}"
+                                        ),
+                                    },
+                                });
+                                break 'documents;
+                            }
+                        };
+                        let Ok(value) = serde_json::from_str::<Value>(&answer) else {
+                            report.malformed_chunks += 1;
+                            continue;
+                        };
+                        let (Some(entities), Some(relations)) = (
+                            value.get("entities").and_then(Value::as_array),
+                            value.get("relations").and_then(Value::as_array),
+                        ) else {
+                            report.malformed_chunks += 1;
+                            continue;
+                        };
+                        for item in entities.iter().take(MAX_PROPOSALS_PER_CHUNK) {
+                            let (Some(name), Some(kind), Some(evidence)) = (
+                                text_field(item, "name"),
+                                text_field(item, "kind").and_then(EntityKind::parse),
+                                text_field(item, "evidence"),
+                            ) else {
+                                report.discarded += 1;
+                                continue;
+                            };
+                            if !usable_name(name) || !evidence.contains(name) {
+                                report.discarded += 1;
+                                continue;
+                            }
+                            let Some(mention) = evidence_mention(document, &chunk, evidence, name)
+                            else {
+                                report.discarded += 1;
+                                continue;
+                            };
+                            report.model_proposals += 1;
+                            model_entities.push(NewEntityCandidate {
+                                name: name.to_string(),
+                                normalized_name: name_key(name),
+                                kind,
+                                source: ProposalSource::Model,
+                                model_name: Some(model.to_string()),
+                                mention,
+                            });
+                        }
+                        if entities.len() > MAX_PROPOSALS_PER_CHUNK {
+                            report.discarded += entities.len() - MAX_PROPOSALS_PER_CHUNK;
+                        }
+                        for item in relations.iter().take(MAX_PROPOSALS_PER_CHUNK) {
+                            let (Some(subject), Some(predicate), Some(object), Some(evidence)) = (
+                                text_field(item, "subject"),
+                                text_field(item, "predicate"),
+                                text_field(item, "object"),
+                                text_field(item, "evidence"),
+                            ) else {
+                                report.discarded += 1;
+                                continue;
+                            };
+                            if !usable_name(subject)
+                                || !usable_name(object)
+                                || predicate.is_empty()
+                                || predicate.chars().count() > MAX_NAME_CHARS
+                                || name_key(subject) == name_key(object)
+                                || !evidence.contains(subject)
+                                || !evidence.contains(object)
+                            {
+                                report.discarded += 1;
+                                continue;
+                            }
+                            let Some(mention) =
+                                evidence_mention(document, &chunk, evidence, subject)
+                            else {
+                                report.discarded += 1;
+                                continue;
+                            };
+                            report.model_proposals += 1;
+                            // The relation's names are entity candidates too
+                            // (kind unknown until judged), with the same
+                            // exact evidence.
+                            for name in [subject, object] {
+                                let mut name_mention = mention.clone();
+                                name_mention.surface_form = name.to_string();
+                                model_entities.push(NewEntityCandidate {
+                                    name: name.to_string(),
+                                    normalized_name: name_key(name),
+                                    kind: EntityKind::Unknown,
+                                    source: ProposalSource::Model,
+                                    model_name: Some(model.to_string()),
+                                    mention: name_mention,
+                                });
+                            }
+                            model_relations.push(NewRelationCandidate {
+                                subject_name: subject.to_string(),
+                                subject_normalized: name_key(subject),
+                                predicate: predicate.to_string(),
+                                predicate_normalized: name_key(predicate),
+                                object_name: object.to_string(),
+                                object_normalized: name_key(object),
+                                source: ProposalSource::Model,
+                                model_name: Some(model.to_string()),
+                                evidence: mention,
+                            });
+                        }
+                        if relations.len() > MAX_PROPOSALS_PER_CHUNK {
+                            report.discarded += relations.len() - MAX_PROPOSALS_PER_CHUNK;
+                        }
+                    }
+                }
+            }
+        }
+
+        let deterministic: Vec<NewEntityCandidate> = documents
+            .into_iter()
+            .flat_map(|document| document.deterministic)
+            .collect();
+        report.deterministic_proposals = deterministic.len();
+
+        let now_ms = self.now_ms();
+        fn add(counts: &mut ProposalCounts, batch: ProposalCounts) {
+            counts.new_candidates += batch.new_candidates;
+            counts.mentions_added += batch.mentions_added;
+            counts.suppressed += batch.suppressed;
+            counts.duplicates += batch.duplicates;
+        }
+        let (model_specific, model_unknown): (Vec<_>, Vec<_>) = model_entities
+            .into_iter()
+            .partition(|proposal| proposal.kind != EntityKind::Unknown);
+        let (deterministic_specific, deterministic_unknown): (Vec<_>, Vec<_>) = deterministic
+            .into_iter()
+            .partition(|proposal| proposal.kind != EntityKind::Unknown);
+        let mut counts = ProposalCounts::default();
+        for batch_proposals in [
+            &model_specific,
+            &deterministic_specific,
+            &model_unknown,
+            &deterministic_unknown,
+        ] {
+            let batch = self
+                .store_mut()
+                .insert_entity_proposals(batch_proposals, now_ms)?;
+            report.entity_candidates_new += batch.new_candidates;
+            add(&mut counts, batch);
+        }
+        let relation_counts = self
+            .store_mut()
+            .insert_relation_proposals(&model_relations, now_ms)?;
+        report.relation_candidates_new = relation_counts.new_candidates;
+        add(&mut counts, relation_counts);
+        report.mentions_added = counts.mentions_added;
+        report.suppressed = counts.suppressed;
+        Ok(report)
+    }
+
+    /// Entity candidates with judging context; `state` keeps one review
+    /// state (`Unreviewed` is the pending queue).
+    pub fn entity_candidates(
+        &self,
+        state: Option<ReviewState>,
+    ) -> Result<Vec<EntityCandidateRecord>, AppError> {
+        Ok(self.store().entity_candidates(state)?)
+    }
+
+    /// Relation candidates with judging context.
+    pub fn relation_candidates(
+        &self,
+        state: Option<ReviewState>,
+    ) -> Result<Vec<RelationCandidateRecord>, AppError> {
+        Ok(self.store().relation_candidates(state)?)
+    }
+
+    /// Accepted entities with mention counts.
+    pub fn entities(&self) -> Result<Vec<EntityRecord>, AppError> {
+        Ok(self.store().entities()?)
+    }
+
+    /// Accepted relations with evidence counts.
+    pub fn relations(&self) -> Result<Vec<RelationRecord>, AppError> {
+        Ok(self.store().relations()?)
+    }
+
+    /// Accept an entity candidate with a recorded judgement. `kind`
+    /// overrides the proposed kind when the author chooses another
+    /// registered kind; `None` accepts the proposed kind.
+    pub fn accept_entity_candidate(
+        &mut self,
+        candidate: EntityCandidateId,
+        kind: Option<EntityKind>,
+        judgement: &HumanJudgement,
+    ) -> Result<Entity, AppError> {
+        let kind = match kind {
+            Some(kind) => kind,
+            None => self
+                .store()
+                .entity_candidates(None)?
+                .into_iter()
+                .find(|record| record.id == candidate)
+                .map(|record| record.kind)
+                .unwrap_or(EntityKind::Unknown),
+        };
+        let judgement_id = self.ids().judgement_id();
+        let entity_id = self.ids().entity_id();
+        let now_ms = self.now_ms();
+        let (_, entity) = self.store_mut().judge_entity_candidate(
+            judgement_id,
+            entity_id,
+            candidate,
+            CandidateDecision::Accept,
+            Some(kind),
+            judgement.decided_by(),
+            judgement.reason().map(str::to_string),
+            now_ms,
+        )?;
+        Ok(entity.expect("acceptance creates the entity"))
+    }
+
+    /// Reject an entity candidate with a recorded judgement: the name
+    /// does not resurface under any kind.
+    pub fn reject_entity_candidate(
+        &mut self,
+        candidate: EntityCandidateId,
+        judgement: &HumanJudgement,
+    ) -> Result<(), AppError> {
+        let judgement_id = self.ids().judgement_id();
+        let entity_id = self.ids().entity_id();
+        let now_ms = self.now_ms();
+        self.store_mut().judge_entity_candidate(
+            judgement_id,
+            entity_id,
+            candidate,
+            CandidateDecision::Reject,
+            None,
+            judgement.decided_by(),
+            judgement.reason().map(str::to_string),
+            now_ms,
+        )?;
+        Ok(())
+    }
+
+    /// Accept a relation candidate with a recorded judgement.
+    /// `predicate` replaces the proposed label when the author edits it;
+    /// `None` accepts the proposed label as-is.
+    pub fn accept_relation_candidate(
+        &mut self,
+        candidate: RelationCandidateId,
+        predicate: Option<String>,
+        judgement: &HumanJudgement,
+    ) -> Result<Relation, AppError> {
+        let predicate = match predicate {
+            Some(predicate) => predicate.trim().to_string(),
+            None => self
+                .store()
+                .relation_candidates(None)?
+                .into_iter()
+                .find(|record| record.id == candidate)
+                .map(|record| record.predicate)
+                .unwrap_or_default(),
+        };
+        if predicate.is_empty() {
+            return Err(nie_domain::EntityError::EmptyPredicate.into());
+        }
+        let normalized = name_key(&predicate);
+        let judgement_id = self.ids().judgement_id();
+        let relation_id = self.ids().relation_id();
+        let now_ms = self.now_ms();
+        let (_, relation) = self.store_mut().judge_relation_candidate(
+            judgement_id,
+            relation_id,
+            candidate,
+            CandidateDecision::Accept,
+            Some((predicate, normalized)),
+            judgement.decided_by(),
+            judgement.reason().map(str::to_string),
+            now_ms,
+        )?;
+        Ok(relation.expect("acceptance creates the relation"))
+    }
+
+    /// Reject a relation candidate with a recorded judgement: the
+    /// normalized triple does not resurface.
+    pub fn reject_relation_candidate(
+        &mut self,
+        candidate: RelationCandidateId,
+        judgement: &HumanJudgement,
+    ) -> Result<(), AppError> {
+        let judgement_id = self.ids().judgement_id();
+        let relation_id = self.ids().relation_id();
+        let now_ms = self.now_ms();
+        self.store_mut().judge_relation_candidate(
+            judgement_id,
+            relation_id,
+            candidate,
+            CandidateDecision::Reject,
+            None,
+            judgement.decided_by(),
+            judgement.reason().map(str::to_string),
+            now_ms,
+        )?;
+        Ok(())
+    }
+}

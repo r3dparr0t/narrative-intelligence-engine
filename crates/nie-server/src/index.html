@@ -46,6 +46,10 @@
   #candidates-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .8rem; }
   #candidates-list .candidate-title { font-weight: 600; }
   #candidates-list .candidate-meta { font-size: .88em; opacity: .75; }
+  #entities-list, #relations-list, #accepted-entities-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .8rem; }
+  #entities-list .entity-name, #relations-list .relation-title { font-weight: 600; }
+  .entity-meta { font-size: .88em; opacity: .75; }
+  .entity-evidence { margin: .25rem 0; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -113,6 +117,22 @@
     <p class="muted" data-i18n="candidates_hint"></p>
     <p id="candidates-status" class="muted" aria-live="polite"></p>
     <ul id="candidates-list"></ul>
+  </section>
+
+  <section id="entities-card">
+    <h2 data-i18n="entities">Entities and relations</h2>
+    <p class="muted" data-i18n="entities_hint"></p>
+    <div class="row">
+      <button id="entities-extract-button" type="button" class="primary" data-i18n="entities_extract">Extract candidates</button>
+    </div>
+    <p id="entities-status" class="muted" aria-live="polite"></p>
+    <ul id="entities-list"></ul>
+    <h3 data-i18n="relation_candidates">Relation candidates</h3>
+    <p id="relations-status" class="muted" aria-live="polite"></p>
+    <ul id="relations-list"></ul>
+    <h3 data-i18n="accepted_entities">Accepted entities</h3>
+    <p id="accepted-entities-status" class="muted"></p>
+    <ul id="accepted-entities-list"></ul>
   </section>
 
   <section id="review-card">
@@ -339,7 +359,43 @@ const CATALOGS = {
     "candidate_signal_member_similarity": "alike to a member ({percent}% alike)",
     "candidate_accept": "Accept as member",
     "candidate_reject": "Reject: not a member",
-    "error_unknown_candidate": "That membership candidate does not exist."
+    "error_unknown_candidate": "That membership candidate does not exist.",
+    "entities": "Entities and relations",
+    "entities_hint": "Note links and frontmatter, and the chosen model, propose entities and relations. Every proposal carries its exact evidence from the text, and nothing is accepted without your decision; rejecting is remembered. Extraction runs only when you ask; with a model chosen, note text is sent to that Ollama.",
+    "entities_extract": "Extract candidates",
+    "entities_extracting": "Extracting… (a model may take a while)",
+    "entities_done": "Extraction finished: {entities} new entity candidates, {relations} new relation candidates; {discarded} model proposals were discarded for invalid evidence.",
+    "entities_empty": "No entity candidates waiting.",
+    "entity_mentions": "{count} mentions",
+    "entity_accept": "Accept: it is an entity",
+    "entity_reject": "Reject: not an entity",
+    "entity_source_wikilink": "from a note link",
+    "entity_source_frontmatter": "from frontmatter",
+    "entity_source_model": "proposed by the model",
+    "kind_character": "character",
+    "kind_person": "person",
+    "kind_place": "place",
+    "kind_organization": "organization",
+    "kind_object": "object",
+    "kind_event": "event",
+    "kind_concept": "concept",
+    "kind_motif": "motif",
+    "kind_document-world": "document world",
+    "kind_unknown": "unknown",
+    "relation_candidates": "Relation candidates",
+    "relations_empty": "No relation candidates waiting.",
+    "relation_evidence": "{count} evidence fragments",
+    "relation_accept": "Accept: it is a relation",
+    "relation_reject": "Reject: not a relation",
+    "accepted_entities": "Accepted entities",
+    "accepted_entities_empty": "No entities accepted yet.",
+    "error_unknown_entity_candidate": "That entity candidate does not exist.",
+    "error_unknown_relation_candidate": "That relation candidate does not exist.",
+    "error_entity_conflict": "That decision does not fit the current records.",
+    "error_no_model": "No model is chosen, so only deterministic candidates were extracted.",
+    "error_model_unreachable": "Ollama did not answer, so only deterministic candidates were extracted.",
+    "error_model_http": "Ollama refused the model (is it installed?), so only deterministic candidates were extracted.",
+    "error_model_malformed": "Ollama's answer was not understood, so only deterministic candidates were extracted."
   },
   fa: {
     "title": "NIE — موتور هوش روایی",
@@ -483,7 +539,43 @@ const CATALOGS = {
     "candidate_signal_member_similarity": "همانند عضوی از داستان است ({percent}٪ همانندی)",
     "candidate_accept": "بپذیر: عضو است",
     "candidate_reject": "رد کن: عضو نیست",
-    "error_unknown_candidate": "چنین کاندید عضویتی وجود ندارد."
+    "error_unknown_candidate": "چنین کاندید عضویتی وجود ندارد.",
+    "entities": "موجودیت‌ها و رابطه‌ها",
+    "entities_hint": "پیوندها و فرادادهٔ یادداشت‌ها و مدل انتخاب‌شده، موجودیت و رابطه پیشنهاد می‌دهند. هر پیشنهاد شاهد دقیقش را از متن دارد و هیچ‌چیز بدون تصمیم شما پذیرفته نمی‌شود؛ رد کردن هم به یاد می‌ماند. استخراج فقط وقتی اجرا می‌شود که شما بخواهید؛ اگر مدلی انتخاب شده باشد، متن یادداشت‌ها برای همان Ollama فرستاده می‌شود.",
+    "entities_extract": "استخراج کاندیدها",
+    "entities_extracting": "در حال استخراج… (مدل ممکن است کمی طول بکشد)",
+    "entities_done": "استخراج تمام شد: {entities} کاندید موجودیت و {relations} کاندید رابطهٔ تازه؛ {discarded} پیشنهاد مدل به‌خاطر شاهد نامعتبر کنار گذاشته شد.",
+    "entities_empty": "کاندید موجودیتی منتظر تصمیم نیست.",
+    "entity_mentions": "{count} اشاره",
+    "entity_accept": "بپذیر: موجودیت است",
+    "entity_reject": "رد کن: موجودیت نیست",
+    "entity_source_wikilink": "از پیوند یادداشت",
+    "entity_source_frontmatter": "از فراداده",
+    "entity_source_model": "پیشنهاد مدل",
+    "kind_character": "شخصیت",
+    "kind_person": "شخص",
+    "kind_place": "مکان",
+    "kind_organization": "سازمان",
+    "kind_object": "شیء",
+    "kind_event": "رویداد",
+    "kind_concept": "مفهوم",
+    "kind_motif": "موتیف",
+    "kind_document-world": "جهان داستان",
+    "kind_unknown": "نامشخص",
+    "relation_candidates": "کاندیدهای رابطه",
+    "relations_empty": "کاندید رابطه‌ای منتظر تصمیم نیست.",
+    "relation_evidence": "{count} شاهد",
+    "relation_accept": "بپذیر: رابطه است",
+    "relation_reject": "رد کن: رابطه نیست",
+    "accepted_entities": "موجودیت‌های پذیرفته‌شده",
+    "accepted_entities_empty": "هنوز موجودیتی پذیرفته نشده است.",
+    "error_unknown_entity_candidate": "چنین کاندید موجودیتی وجود ندارد.",
+    "error_unknown_relation_candidate": "چنین کاندید رابطه‌ای وجود ندارد.",
+    "error_entity_conflict": "این تصمیم با ثبت‌های فعلی نمی‌خواند.",
+    "error_no_model": "مدلی انتخاب نشده است، پس فقط کاندیدهای قطعی استخراج شدند.",
+    "error_model_unreachable": "Ollama پاسخ نداد، پس فقط کاندیدهای قطعی استخراج شدند.",
+    "error_model_http": "Ollama مدل را نپذیرفت (نصب شده است؟)، پس فقط کاندیدهای قطعی استخراج شدند.",
+    "error_model_malformed": "پاسخ Ollama فهمیده نشد، پس فقط کاندیدهای قطعی استخراج شدند."
   }
 };
 let lang = "en";
@@ -497,6 +589,11 @@ let searchRole = "";       // role filter selection ("" = all roles)
 let storiesAnswer = null;  // last /api/stories answer, kept across language switches
 let hypothesesAnswer = null;  // last /api/hypotheses answer (the pending queue)
 let candidatesAnswer = null;  // last /api/membership-candidates answer (the pending queue)
+let entitiesAnswer = null;    // last /api/entity-candidates answer (the pending queue)
+let relationsAnswer = null;   // last /api/relation-candidates answer (the pending queue)
+let acceptedEntitiesAnswer = null;  // last /api/entities answer
+let extracting = false;       // an extraction request is in flight
+let entitiesStatusText = null;  // extraction outcome, kept across re-renders
 
 const $ = (id) => document.getElementById(id);
 const t = (key, vars) => {
@@ -562,6 +659,7 @@ function applyLanguage(next) {
   renderStories();
   renderHypotheses();
   renderCandidates();
+  renderEntities();
 }
 
 // ---- rendering ---------------------------------------------------------------
@@ -604,7 +702,8 @@ function render() {
       : t("outcome_failed", { message: outcome.message });
   $("search-button").disabled = !state.vault;
   $("story-create-button").disabled = locked;
-  document.querySelectorAll(".hypothesis-decide, .candidate-decide").forEach((el) => { el.disabled = locked; });
+  document.querySelectorAll(".hypothesis-decide, .candidate-decide, .entity-decide").forEach((el) => { el.disabled = locked || extracting; });
+  $("entities-extract-button").disabled = locked || extracting || !state.vault;
   $("start-button").disabled = jobActive() || !state.vault;
   $("pause-button").disabled = job.state !== "running";
   $("resume-button").disabled = job.state !== "paused";
@@ -1054,6 +1153,192 @@ async function loadCandidates() {
   renderCandidates();
 }
 
+
+// ---- entity and relation candidates (DEC-023) --------------------------------------
+// Deterministic signals and the chosen model propose, with exact evidence;
+// the author accepts (choosing the kind, or editing the predicate) or
+// rejects, and rejection is remembered. Extraction is explicit; a model
+// failure still leaves the deterministic candidates, and says so.
+const ENTITY_KINDS = ["character", "person", "place", "organization", "object",
+  "event", "concept", "motif", "document-world", "unknown"];
+function evidenceLine(mention) {
+  const line = document.createElement("p");
+  line.className = "entity-evidence";
+  line.appendChild(document.createTextNode("«" + mention.evidence_text + "» "));
+  const meta = document.createElement("span");
+  meta.className = "entity-meta";
+  const path = document.createElement("span");
+  path.className = "ltr";
+  path.dir = "ltr";
+  path.textContent = mention.document_path;
+  meta.appendChild(path);
+  meta.appendChild(document.createTextNode(
+    " · " + t("entity_source_" + mention.source)));
+  line.appendChild(meta);
+  return line;
+}
+function decideRow(onDecide, acceptLabel, rejectLabel) {
+  const row = document.createElement("div");
+  row.className = "row";
+  const reason = document.createElement("input");
+  reason.type = "text";
+  reason.className = "grow entity-decide";
+  reason.placeholder = t("hypothesis_reason_placeholder");
+  row.appendChild(reason);
+  for (const decision of ["accept", "reject"]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "entity-decide" + (decision === "accept" ? " primary" : "");
+    button.textContent = decision === "accept" ? acceptLabel : rejectLabel;
+    button.addEventListener("click", () => act(() => onDecide(decision, reason.value.trim())));
+    row.appendChild(button);
+  }
+  return row;
+}
+function renderEntities() {
+  const list = $("entities-list");
+  list.innerHTML = "";
+  if (entitiesAnswer) {
+    const candidates = entitiesAnswer.candidates;
+    if (entitiesStatusText) {
+      $("entities-status").textContent = entitiesStatusText;
+    } else if (candidates.length === 0 && !extracting) {
+      $("entities-status").textContent = t("entities_empty");
+    } else if (!extracting) {
+      $("entities-status").textContent = "";
+    }
+    for (const candidate of candidates) {
+      const li = document.createElement("li");
+      const title = document.createElement("div");
+      const name = document.createElement("span");
+      name.className = "entity-name";
+      name.textContent = candidate.name;
+      title.appendChild(name);
+      const meta = document.createElement("span");
+      meta.className = "entity-meta";
+      meta.textContent = " · " + t("kind_" + candidate.kind) + " · " +
+        t("entity_source_" + candidate.source) + " · " +
+        t("entity_mentions", { count: num(candidate.mention_count) });
+      title.appendChild(meta);
+      li.appendChild(title);
+      for (const mention of candidate.mentions) li.appendChild(evidenceLine(mention));
+      const kindRow = document.createElement("div");
+      kindRow.className = "row";
+      const kind = document.createElement("select");
+      kind.className = "entity-decide";
+      for (const name of ENTITY_KINDS) {
+        const option = document.createElement("option");
+        option.value = name;
+        option.textContent = t("kind_" + name);
+        kind.appendChild(option);
+      }
+      kind.value = candidate.kind;
+      kindRow.appendChild(kind);
+      li.appendChild(kindRow);
+      li.appendChild(decideRow(async (decision, reason) => {
+        const body = {};
+        if (reason) body.reason = reason;
+        if (decision === "accept") body.kind = kind.value;
+        await api("POST", "/api/entity-candidates/" + candidate.id + "/" + decision, body);
+        await loadEntities();
+      }, t("entity_accept"), t("entity_reject")));
+      list.appendChild(li);
+    }
+  }
+  const relationList = $("relations-list");
+  relationList.innerHTML = "";
+  if (relationsAnswer) {
+    const candidates = relationsAnswer.candidates;
+    $("relations-status").textContent = candidates.length === 0 ? t("relations_empty") : "";
+    for (const candidate of candidates) {
+      const li = document.createElement("li");
+      const title = document.createElement("div");
+      title.className = "relation-title";
+      title.textContent = candidate.subject + " — " + candidate.object;
+      li.appendChild(title);
+      const meta = document.createElement("div");
+      meta.className = "entity-meta";
+      meta.textContent = t("entity_source_" + candidate.source) + " · " +
+        t("relation_evidence", { count: num(candidate.evidence_count) });
+      li.appendChild(meta);
+      for (const mention of candidate.evidence) li.appendChild(evidenceLine(mention));
+      const predicateRow = document.createElement("div");
+      predicateRow.className = "row";
+      const predicate = document.createElement("input");
+      predicate.type = "text";
+      predicate.className = "grow entity-decide";
+      predicate.value = candidate.predicate;
+      predicateRow.appendChild(predicate);
+      li.appendChild(predicateRow);
+      li.appendChild(decideRow(async (decision, reason) => {
+        const body = {};
+        if (reason) body.reason = reason;
+        if (decision === "accept") body.predicate = predicate.value.trim();
+        await api("POST", "/api/relation-candidates/" + candidate.id + "/" + decision, body);
+        await loadEntities();
+      }, t("relation_accept"), t("relation_reject")));
+      relationList.appendChild(li);
+    }
+  }
+  const acceptedList = $("accepted-entities-list");
+  acceptedList.innerHTML = "";
+  if (acceptedEntitiesAnswer) {
+    const entities = acceptedEntitiesAnswer.entities;
+    $("accepted-entities-status").textContent =
+      entities.length === 0 ? t("accepted_entities_empty") : "";
+    for (const entity of entities) {
+      const li = document.createElement("li");
+      const name = document.createElement("span");
+      name.className = "entity-name";
+      name.textContent = entity.label;
+      li.appendChild(name);
+      const meta = document.createElement("span");
+      meta.className = "entity-meta";
+      meta.textContent = " · " + t("kind_" + entity.kind) + " · " +
+        t("entity_mentions", { count: num(entity.mention_count) });
+      li.appendChild(meta);
+      acceptedList.appendChild(li);
+    }
+  }
+  if (state) {
+    document.querySelectorAll(".entity-decide")
+      .forEach((el) => { el.disabled = state.locked || extracting; });
+    $("entities-extract-button").disabled = state.locked || extracting || !state.vault;
+  }
+}
+async function loadEntities() {
+  entitiesStatusText = null;
+  entitiesAnswer = await api("GET", "/api/entity-candidates");
+  relationsAnswer = await api("GET", "/api/relation-candidates");
+  acceptedEntitiesAnswer = await api("GET", "/api/entities");
+  renderEntities();
+}
+$("entities-extract-button").addEventListener("click", () => act(async () => {
+  extracting = true;
+  entitiesStatusText = t("entities_extracting");
+  $("entities-status").textContent = entitiesStatusText;
+  renderEntities();
+  try {
+    const answer = await api("POST", "/api/entities/extract", {});
+    const report = answer.extraction;
+    let status = t("entities_done", {
+      entities: num(report.entity_candidates_new),
+      relations: num(report.relation_candidates_new),
+      discarded: num(report.discarded),
+    });
+    if (report.model_error) {
+      status += " " + (CATALOGS[lang]["error_" + report.model_error.code] ||
+        report.model_error.message);
+    }
+    await loadEntities();
+    entitiesStatusText = status;
+    $("entities-status").textContent = status;
+  } finally {
+    extracting = false;
+    renderEntities();
+  }
+}));
+
 // ---- continuity review (DEC-019) ---------------------------------------------------
 // The pending queue: hypotheses identity matching proposed and no human has
 // decided. Accept links the two notes without merging them; reject is
@@ -1147,6 +1432,7 @@ async function loadHypotheses() {
     loadStories().catch(showError);
     loadHypotheses().catch(showError);
     loadCandidates().catch(showError);
+    loadEntities().catch(showError);
   } catch (error) {
     showError(error);
   }

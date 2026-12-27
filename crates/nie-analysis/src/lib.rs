@@ -289,8 +289,10 @@ pub struct MembershipProposal {
 
 /// A name reduced to its comparison key: normalized (DEC-016), trimmed,
 /// lowercased, ZWNJ and whitespace removed so «می‌رود», «می رود» and
-/// «میرود» name the same thing, as in search (DEC-017).
-fn name_key(text: &str) -> String {
+/// «میرود» name the same thing, as in search (DEC-017). This is also the
+/// identity key for entity and relation candidates (DEC-023): the display
+/// form stays the source form, the key decides sameness.
+pub fn name_key(text: &str) -> String {
     normalize_text(text, &NormalizerPolicy::default())
         .chars()
         .filter(|c| !c.is_whitespace() && *c != ZWNJ)

@@ -64,6 +64,27 @@ pub fn router(state: AppState) -> Router {
             "/api/membership-candidates/:id/reject",
             post(post_membership_candidate_reject),
         )
+        .route("/api/entity-candidates", get(get_entity_candidates))
+        .route(
+            "/api/entity-candidates/:id/accept",
+            post(post_entity_candidate_accept),
+        )
+        .route(
+            "/api/entity-candidates/:id/reject",
+            post(post_entity_candidate_reject),
+        )
+        .route("/api/relation-candidates", get(get_relation_candidates))
+        .route(
+            "/api/relation-candidates/:id/accept",
+            post(post_relation_candidate_accept),
+        )
+        .route(
+            "/api/relation-candidates/:id/reject",
+            post(post_relation_candidate_reject),
+        )
+        .route("/api/entities", get(get_entities))
+        .route("/api/entities/extract", post(post_extract_entities))
+        .route("/api/relations", get(get_relations))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -909,5 +930,313 @@ async fn post_membership_candidate_reject(
     let judgement = judgement_from(&map)?;
     app.workspace()
         .reject_membership_candidate(candidate, &judgement)?;
+    Ok(Json(json!({ "rejected": candidate.as_stored() })))
+}
+
+// ---- handlers: entity and relation candidates (DEC-023) --------------------------------
+//
+// Deterministic signals and the chosen model propose; only a recorded
+// human judgement accepts. Extraction is explicit (never part of
+// ingest), locked while a job runs, and reports a model failure in its
+// answer with the deterministic candidates stored either way. Listing
+// answers any time. The judgement convention is the story one.
+
+fn mention_json(mention: &nie_app::MentionRecord) -> Value {
+    json!({
+        "document_id": mention.document_id.as_uuid().to_string(),
+        "document_path": mention.document_path.as_str(),
+        "revision_id": mention.revision_id.as_uuid().to_string(),
+        "block_id": mention.block_id.map(|block| block.as_stored()),
+        "raw_start": mention.raw_start,
+        "raw_end": mention.raw_end,
+        "surface_form": mention.surface_form,
+        "evidence_text": mention.evidence_text,
+        "source": mention.source.as_str(),
+        "created_at_ms": mention.created_at_ms,
+    })
+}
+
+fn entity_candidate_json(record: &nie_app::EntityCandidateRecord) -> Value {
+    json!({
+        "id": record.id.as_stored(),
+        "name": record.name,
+        "kind": record.kind.as_str(),
+        "source": record.source.as_str(),
+        "model_name": record.model_name,
+        "review_state": record.review_state.as_str(),
+        "entity_id": record.entity_id.map(|id| id.as_uuid().to_string()),
+        "created_at_ms": record.created_at_ms,
+        "mention_count": record.mentions.len(),
+        "mentions": record.mentions.iter().map(mention_json).collect::<Vec<_>>(),
+        "judgements": record.judgements.iter().map(|judgement| json!({
+            "id": judgement.id().as_uuid().to_string(),
+            "decision": judgement.decision().as_str(),
+            "kind": judgement.kind().map(|kind| kind.as_str()),
+            "entity_id": judgement.entity_id().map(|id| id.as_uuid().to_string()),
+            "decided_by": judgement.decided_by(),
+            "reason": judgement.reason(),
+            "supersedes": judgement.supersedes().map(|id| id.as_uuid().to_string()),
+            "created_at_ms": judgement.created_at_ms(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn relation_candidate_json(record: &nie_app::RelationCandidateRecord) -> Value {
+    json!({
+        "id": record.id.as_stored(),
+        "subject": record.subject_name,
+        "predicate": record.predicate,
+        "object": record.object_name,
+        "source": record.source.as_str(),
+        "model_name": record.model_name,
+        "review_state": record.review_state.as_str(),
+        "relation_id": record.relation_id.map(|id| id.as_uuid().to_string()),
+        "created_at_ms": record.created_at_ms,
+        "evidence_count": record.evidence.len(),
+        "evidence": record.evidence.iter().map(mention_json).collect::<Vec<_>>(),
+        "judgements": record.judgements.iter().map(|judgement| json!({
+            "id": judgement.id().as_uuid().to_string(),
+            "decision": judgement.decision().as_str(),
+            "predicate": judgement.predicate(),
+            "relation_id": judgement.relation_id().map(|id| id.as_uuid().to_string()),
+            "decided_by": judgement.decided_by(),
+            "reason": judgement.reason(),
+            "supersedes": judgement.supersedes().map(|id| id.as_uuid().to_string()),
+            "created_at_ms": judgement.created_at_ms(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn review_state_from(
+    query: &HashMap<String, String>,
+) -> Result<Option<nie_app::ReviewState>, ApiError> {
+    // Pending by default: the review queue. `state=all` lists every state.
+    match query.get("state").map(String::as_str) {
+        None | Some("unreviewed") => Ok(Some(nie_app::ReviewState::Unreviewed)),
+        Some("all") => Ok(None),
+        Some(text) => nie_app::ReviewState::parse(text)
+            .map(Some)
+            .ok_or_else(|| ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: format!("`{text}` is not a review state"),
+                field: Some("state"),
+            }),
+    }
+}
+
+async fn get_entity_candidates(
+    State(app): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let candidates = app
+        .workspace()
+        .entity_candidates(review_state_from(&query)?)?;
+    Ok(Json(json!({
+        "candidates": candidates.iter().map(entity_candidate_json).collect::<Vec<_>>(),
+    })))
+}
+
+async fn get_relation_candidates(
+    State(app): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let candidates = app
+        .workspace()
+        .relation_candidates(review_state_from(&query)?)?;
+    Ok(Json(json!({
+        "candidates": candidates.iter().map(relation_candidate_json).collect::<Vec<_>>(),
+    })))
+}
+
+async fn get_entities(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let entities = app.workspace().entities()?;
+    Ok(Json(json!({
+        "entities": entities.iter().map(|record| json!({
+            "id": record.entity.id().as_uuid().to_string(),
+            "label": record.entity.label(),
+            "kind": record.entity.kind().as_str(),
+            "mention_count": record.mention_count,
+            "created_at_ms": record.created_at_ms,
+        })).collect::<Vec<_>>(),
+    })))
+}
+
+async fn get_relations(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let relations = app.workspace().relations()?;
+    Ok(Json(json!({
+        "relations": relations.iter().map(|record| json!({
+            "id": record.relation.id().as_uuid().to_string(),
+            "subject": record.relation.subject(),
+            "predicate": record.relation.predicate(),
+            "object": record.relation.object(),
+            "evidence_count": record.evidence_count,
+            "created_at_ms": record.created_at_ms,
+        })).collect::<Vec<_>>(),
+    })))
+}
+
+/// `POST /api/entities/extract` — the author-triggered extraction
+/// (DEC-023). Runs on a blocking thread; a model failure is part of the
+/// answer (`model_error`), not an HTTP error, because the deterministic
+/// candidates were stored either way.
+async fn post_extract_entities(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let workspace = app.workspace().clone();
+    let report = tokio::task::spawn_blocking(move || workspace.extract_entities())
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "the extraction failed",
+            )
+        })??;
+    Ok(Json(json!({
+        "extraction": {
+            "documents_scanned": report.documents_scanned,
+            "truncated_documents": report.truncated_documents,
+            "deterministic_proposals": report.deterministic_proposals,
+            "model_proposals": report.model_proposals,
+            "model_chunks": report.model_chunks,
+            "discarded": report.discarded,
+            "malformed_chunks": report.malformed_chunks,
+            "entity_candidates_new": report.entity_candidates_new,
+            "relation_candidates_new": report.relation_candidates_new,
+            "mentions_added": report.mentions_added,
+            "suppressed": report.suppressed,
+            "model": report.model,
+            "model_error": report.model_error.map(|error| json!({
+                "code": error.code,
+                "message": error.message,
+            })),
+        },
+    })))
+}
+
+fn entity_candidate_id_from(text: &str) -> Result<nie_app::EntityCandidateId, ApiError> {
+    text.parse::<i64>()
+        .ok()
+        .and_then(nie_app::EntityCandidateId::from_stored)
+        .ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{text}` is not an entity candidate id"),
+            field: Some("candidate_id"),
+        })
+}
+
+fn relation_candidate_id_from(text: &str) -> Result<nie_app::RelationCandidateId, ApiError> {
+    text.parse::<i64>()
+        .ok()
+        .and_then(nie_app::RelationCandidateId::from_stored)
+        .ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{text}` is not a relation candidate id"),
+            field: Some("candidate_id"),
+        })
+}
+
+fn judgement_map(body: Result<Json<Value>, JsonRejection>) -> Result<Map<String, Value>, ApiError> {
+    match body {
+        Ok(Json(Value::Object(map))) => Ok(map),
+        Ok(Json(Value::Null)) => Ok(Map::new()),
+        other => object(other),
+    }
+}
+
+async fn post_entity_candidate_accept(
+    State(app): State<AppState>,
+    axum::extract::Path(candidate_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let candidate = entity_candidate_id_from(&candidate_id)?;
+    let map = judgement_map(body)?;
+    // The kind is the author's choice at accept time; the proposed kind
+    // when the caller does not choose, never an unregistered kind.
+    let kind = match map.get("kind") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(kind)) => {
+            Some(nie_app::EntityKind::parse(kind).ok_or_else(|| ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: format!("`{kind}` is not a registered entity kind"),
+                field: Some("kind"),
+            })?)
+        }
+        Some(_) => return Err(ApiError::bad_request("`kind` must be text")),
+    };
+    let judgement = judgement_from(&map)?;
+    let entity = app
+        .workspace()
+        .accept_entity_candidate(candidate, kind, &judgement)?;
+    Ok(Json(json!({
+        "entity": {
+            "id": entity.id().as_uuid().to_string(),
+            "label": entity.label(),
+            "kind": entity.kind().as_str(),
+        },
+    })))
+}
+
+async fn post_entity_candidate_reject(
+    State(app): State<AppState>,
+    axum::extract::Path(candidate_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let candidate = entity_candidate_id_from(&candidate_id)?;
+    let map = judgement_map(body)?;
+    let judgement = judgement_from(&map)?;
+    app.workspace()
+        .reject_entity_candidate(candidate, &judgement)?;
+    Ok(Json(json!({ "rejected": candidate.as_stored() })))
+}
+
+async fn post_relation_candidate_accept(
+    State(app): State<AppState>,
+    axum::extract::Path(candidate_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let candidate = relation_candidate_id_from(&candidate_id)?;
+    let map = judgement_map(body)?;
+    // The predicate label may be edited at accept time; the proposed
+    // label when the caller does not edit, never an empty one.
+    let predicate = match map.get("predicate") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(predicate)) if !predicate.trim().is_empty() => Some(predicate.clone()),
+        Some(Value::String(_)) => {
+            return Err(ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: "the predicate must not be empty".to_string(),
+                field: Some("predicate"),
+            })
+        }
+        Some(_) => return Err(ApiError::bad_request("`predicate` must be text")),
+    };
+    let judgement = judgement_from(&map)?;
+    let relation = app
+        .workspace()
+        .accept_relation_candidate(candidate, predicate, &judgement)?;
+    Ok(Json(json!({
+        "relation": {
+            "id": relation.id().as_uuid().to_string(),
+            "subject": relation.subject(),
+            "predicate": relation.predicate(),
+            "object": relation.object(),
+        },
+    })))
+}
+
+async fn post_relation_candidate_reject(
+    State(app): State<AppState>,
+    axum::extract::Path(candidate_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let candidate = relation_candidate_id_from(&candidate_id)?;
+    let map = judgement_map(body)?;
+    let judgement = judgement_from(&map)?;
+    app.workspace()
+        .reject_relation_candidate(candidate, &judgement)?;
     Ok(Json(json!({ "rejected": candidate.as_stored() })))
 }

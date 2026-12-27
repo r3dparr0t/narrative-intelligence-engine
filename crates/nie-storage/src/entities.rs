@@ -1,0 +1,1030 @@
+//! Entity and relation candidate persistence (DEC-023).
+//!
+//! Deterministic signals and a model propose candidates with exact
+//! evidence; the proposal is a candidate record, never an entity or a
+//! relation. Accepting creates the accepted record and the candidate
+//! judgement in one transaction, so an entity or relation created from a
+//! candidate always carries its named human decision. The entity
+//! resurface key is (normalized name, kind), and a rejected name
+//! suppresses every kind; the relation resurface key is the normalized
+//! (subject, predicate, object) triple. Mentions accumulate on pending
+//! and accepted candidates — new evidence for an accepted entity needs
+//! no new judgement — but never on a rejected one. Judgements are
+//! append-only; this module contains no DELETE.
+
+use nie_domain::{
+    BlockId, CandidateDecision, DocumentId, Entity, EntityCandidateId, EntityCandidateJudgement,
+    EntityId, EntityKind, JudgementId, ProposalSource, Relation, RelationCandidateId,
+    RelationCandidateJudgement, RelationId, ReviewState, RevisionId, VaultPath,
+};
+use rusqlite::{params, OptionalExtension, Transaction};
+use uuid::Uuid;
+
+use crate::error::StoreError;
+use crate::store::{corrupt, doc_from, doc_text, path_from, rev_from, Store};
+use crate::story::{judgement_from, judgement_text, review_from, review_text};
+
+fn invalid(message: String) -> StoreError {
+    StoreError::InvalidEntityOperation(message)
+}
+
+/// One exact evidence fragment with its provenance: the document and
+/// revision it came from, the stored block when known, raw byte offsets
+/// into that revision, and the exact decoded text of the span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MentionRecord {
+    /// The document the evidence is in.
+    pub document_id: DocumentId,
+    /// The document's last known path.
+    pub document_path: VaultPath,
+    /// The immutable revision the offsets name.
+    pub revision_id: RevisionId,
+    /// The stored block containing the fragment, when known.
+    pub block_id: Option<BlockId>,
+    /// Raw byte offset of the fragment in the revision.
+    pub raw_start: u64,
+    /// Raw byte offset just past the fragment.
+    pub raw_end: u64,
+    /// The name as it appears in the source.
+    pub surface_form: String,
+    /// The exact source fragment supporting the candidate.
+    pub evidence_text: String,
+    /// What proposed this mention.
+    pub source: ProposalSource,
+    /// When it was recorded (Unix ms).
+    pub created_at_ms: i64,
+}
+
+/// One evidence fragment to insert, as extraction proposes it. The
+/// caller has already verified the fragment is an exact substring of
+/// the named block of the named revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewMention {
+    /// The document the evidence is in.
+    pub document_id: DocumentId,
+    /// The revision the offsets name.
+    pub revision_id: RevisionId,
+    /// The stored block containing the fragment, when known.
+    pub block_id: Option<BlockId>,
+    /// Raw byte offset of the fragment.
+    pub raw_start: u64,
+    /// Raw byte offset just past the fragment.
+    pub raw_end: u64,
+    /// The name as it appears in the source.
+    pub surface_form: String,
+    /// The exact source fragment.
+    pub evidence_text: String,
+    /// What proposed this mention.
+    pub source: ProposalSource,
+}
+
+/// One entity candidate to insert, as extraction proposes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewEntityCandidate {
+    /// Display name, in source form.
+    pub name: String,
+    /// Identity key (DEC-016 normalization, ZWNJ/whitespace removed).
+    pub normalized_name: String,
+    /// Proposed registered kind (`Unknown` for bare wikilinks).
+    pub kind: EntityKind,
+    /// What proposed it first.
+    pub source: ProposalSource,
+    /// The model that proposed it, when a model did.
+    pub model_name: Option<String>,
+    /// The evidence mention that came with the proposal.
+    pub mention: NewMention,
+}
+
+/// One relation candidate to insert, as extraction proposes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRelationCandidate {
+    /// Subject name, in source form.
+    pub subject_name: String,
+    /// Subject identity key.
+    pub subject_normalized: String,
+    /// Proposed predicate label (free text, not a registered type).
+    pub predicate: String,
+    /// Predicate identity key.
+    pub predicate_normalized: String,
+    /// Object name, in source form.
+    pub object_name: String,
+    /// Object identity key.
+    pub object_normalized: String,
+    /// What proposed it first.
+    pub source: ProposalSource,
+    /// The model that proposed it, when a model did.
+    pub model_name: Option<String>,
+    /// The evidence fragment, containing both names exactly.
+    pub evidence: NewMention,
+}
+
+/// What inserting a batch of proposals did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProposalCounts {
+    /// Candidates newly created.
+    pub new_candidates: usize,
+    /// Evidence mentions newly added to known candidates.
+    pub mentions_added: usize,
+    /// Proposals suppressed by an earlier judgement (a rejected name or
+    /// relation, or a name already accepted under another kind).
+    pub suppressed: usize,
+    /// Proposals whose exact mention was already recorded.
+    pub duplicates: usize,
+}
+
+/// A stored entity candidate with the context a human needs to judge it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityCandidateRecord {
+    /// Its stored identity.
+    pub id: EntityCandidateId,
+    /// Display name, in source form.
+    pub name: String,
+    /// Identity key.
+    pub normalized_name: String,
+    /// Proposed registered kind.
+    pub kind: EntityKind,
+    /// What proposed it first.
+    pub source: ProposalSource,
+    /// The model that proposed it, when a model did.
+    pub model_name: Option<String>,
+    /// Current review state; `Unreviewed` is the pending queue.
+    pub review_state: ReviewState,
+    /// The entity acceptance created, when accepted.
+    pub entity_id: Option<EntityId>,
+    /// When it was proposed (Unix ms).
+    pub created_at_ms: i64,
+    /// Every evidence mention, oldest first.
+    pub mentions: Vec<MentionRecord>,
+    /// Every judgement on it, oldest first.
+    pub judgements: Vec<EntityCandidateJudgement>,
+}
+
+/// A stored relation candidate with the context a human needs to judge it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationCandidateRecord {
+    /// Its stored identity.
+    pub id: RelationCandidateId,
+    /// Subject name, in source form.
+    pub subject_name: String,
+    /// Proposed predicate label.
+    pub predicate: String,
+    /// Object name, in source form.
+    pub object_name: String,
+    /// What proposed it first.
+    pub source: ProposalSource,
+    /// The model that proposed it, when a model did.
+    pub model_name: Option<String>,
+    /// Current review state; `Unreviewed` is the pending queue.
+    pub review_state: ReviewState,
+    /// The relation acceptance created, when accepted.
+    pub relation_id: Option<RelationId>,
+    /// When it was proposed (Unix ms).
+    pub created_at_ms: i64,
+    /// Every evidence fragment, oldest first.
+    pub evidence: Vec<MentionRecord>,
+    /// Every judgement on it, oldest first.
+    pub judgements: Vec<RelationCandidateJudgement>,
+}
+
+/// An accepted entity with its mention count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityRecord {
+    /// The entity.
+    pub entity: Entity,
+    /// Identity key.
+    pub normalized_name: String,
+    /// Evidence mentions recorded for it (through its candidate).
+    pub mention_count: usize,
+    /// When it was accepted (Unix ms).
+    pub created_at_ms: i64,
+}
+
+/// An accepted relation with its evidence count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationRecord {
+    /// The relation.
+    pub relation: Relation,
+    /// Evidence fragments recorded for it (through its candidate).
+    pub evidence_count: usize,
+    /// When it was accepted (Unix ms).
+    pub created_at_ms: i64,
+}
+
+fn entity_text(id: EntityId) -> String {
+    id.as_uuid().to_string()
+}
+
+fn entity_from(text: &str) -> Result<EntityId, StoreError> {
+    Uuid::parse_str(text)
+        .map(EntityId::from_uuid)
+        .map_err(|_| corrupt(format!("`{text}` is not an entity id")))
+}
+
+fn relation_text(id: RelationId) -> String {
+    id.as_uuid().to_string()
+}
+
+fn relation_from(text: &str) -> Result<RelationId, StoreError> {
+    Uuid::parse_str(text)
+        .map(RelationId::from_uuid)
+        .map_err(|_| corrupt(format!("`{text}` is not a relation id")))
+}
+
+fn kind_from(text: &str) -> Result<EntityKind, StoreError> {
+    EntityKind::parse(text).ok_or_else(|| corrupt(format!("unregistered entity kind `{text}`")))
+}
+
+fn source_from(text: &str) -> Result<ProposalSource, StoreError> {
+    ProposalSource::parse(text).ok_or_else(|| corrupt(format!("unknown proposal source `{text}`")))
+}
+
+fn decision_from(text: &str) -> Result<CandidateDecision, StoreError> {
+    CandidateDecision::parse(text)
+        .ok_or_else(|| corrupt(format!("unknown candidate decision `{text}`")))
+}
+
+fn to_i64(value: u64, what: &str) -> Result<i64, StoreError> {
+    i64::try_from(value).map_err(|_| corrupt(format!("{what} {value} does not fit")))
+}
+
+fn insert_mention(
+    tx: &Transaction<'_>,
+    table: &str,
+    candidate_id: i64,
+    mention: &NewMention,
+    now_ms: i64,
+) -> Result<usize, StoreError> {
+    // `table` is one of two literals from this module, never user input.
+    let sql = format!(
+        "INSERT INTO {table}
+             (candidate_id, document_id, revision_id, block_id, raw_start, raw_end,
+              surface_form, evidence_text, source, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT (candidate_id, revision_id, raw_start, raw_end, source) DO NOTHING"
+    );
+    Ok(tx.execute(
+        &sql,
+        params![
+            candidate_id,
+            doc_text(mention.document_id),
+            mention.revision_id.as_uuid().to_string(),
+            mention.block_id.map(|block| block.as_stored()),
+            to_i64(mention.raw_start, "raw start")?,
+            to_i64(mention.raw_end, "raw end")?,
+            mention.surface_form,
+            mention.evidence_text,
+            mention.source.as_str(),
+            now_ms,
+        ],
+    )?)
+}
+
+impl Store {
+    /// Insert proposed entity candidates and their mentions.
+    ///
+    /// Sameness is the (normalized name, kind) key: a known candidate
+    /// gains the mention instead of duplicating. A name a human rejected
+    /// under any kind suppresses every later proposal for that name; a
+    /// name already accepted under another kind absorbs the mention
+    /// there; an `unknown` proposal is absorbed by a pending
+    /// specific-kind candidate for the same name, so a wikilink and a
+    /// model character proposal do not queue twice. Rejected candidates
+    /// gain no new mentions.
+    pub fn insert_entity_proposals(
+        &mut self,
+        proposals: &[NewEntityCandidate],
+        now_ms: i64,
+    ) -> Result<ProposalCounts, StoreError> {
+        let tx = self.connection.transaction()?;
+        let mut counts = ProposalCounts::default();
+        for proposal in proposals {
+            // Every candidate already known under this name.
+            let mut statement = tx.prepare(
+                "SELECT candidate_id, kind, review_state FROM entity_candidate
+                 WHERE normalized_name = ?1 ORDER BY candidate_id",
+            )?;
+            let rows = statement.query_map([&proposal.normalized_name], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            let mut known: Vec<(i64, EntityKind, ReviewState)> = Vec::new();
+            for row in rows {
+                let (id, kind, state) = row?;
+                known.push((id, kind_from(&kind)?, review_from(&state)?));
+            }
+            drop(statement);
+
+            if known
+                .iter()
+                .any(|(_, _, state)| *state == ReviewState::Rejected)
+            {
+                counts.suppressed += 1;
+                continue;
+            }
+            let exact = known.iter().find(|(_, kind, _)| *kind == proposal.kind);
+            let target = match exact {
+                Some((id, _, _)) => Some(*id),
+                None => {
+                    // Accepted under another kind absorbs the mention;
+                    // a pending specific kind absorbs an unknown proposal.
+                    known
+                        .iter()
+                        .find(|(_, _, state)| *state == ReviewState::Accepted)
+                        .or_else(|| {
+                            if proposal.kind == EntityKind::Unknown {
+                                known.iter().find(|(_, kind, state)| {
+                                    *kind != EntityKind::Unknown
+                                        && *state == ReviewState::Unreviewed
+                                })
+                            } else {
+                                None
+                            }
+                        })
+                        .map(|(id, _, _)| *id)
+                }
+            };
+            let candidate_id = match target {
+                Some(id) => id,
+                None => {
+                    tx.execute(
+                        "INSERT INTO entity_candidate
+                             (name, normalized_name, kind, source, model_name,
+                              review_state, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, 'unreviewed', ?6)",
+                        params![
+                            proposal.name,
+                            proposal.normalized_name,
+                            proposal.kind.as_str(),
+                            proposal.source.as_str(),
+                            proposal.model_name,
+                            now_ms,
+                        ],
+                    )?;
+                    counts.new_candidates += 1;
+                    tx.last_insert_rowid()
+                }
+            };
+            if insert_mention(
+                &tx,
+                "entity_mention",
+                candidate_id,
+                &proposal.mention,
+                now_ms,
+            )? > 0
+            {
+                counts.mentions_added += 1;
+            } else {
+                counts.duplicates += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(counts)
+    }
+
+    /// Insert proposed relation candidates and their evidence. Sameness
+    /// is the normalized triple; a rejected triple never resurfaces and
+    /// gains no new evidence, an accepted one absorbs new evidence.
+    pub fn insert_relation_proposals(
+        &mut self,
+        proposals: &[NewRelationCandidate],
+        now_ms: i64,
+    ) -> Result<ProposalCounts, StoreError> {
+        let tx = self.connection.transaction()?;
+        let mut counts = ProposalCounts::default();
+        for proposal in proposals {
+            let known: Option<(i64, String)> = tx
+                .query_row(
+                    "SELECT candidate_id, review_state FROM relation_candidate
+                     WHERE subject_normalized = ?1 AND predicate_normalized = ?2
+                       AND object_normalized = ?3",
+                    params![
+                        proposal.subject_normalized,
+                        proposal.predicate_normalized,
+                        proposal.object_normalized,
+                    ],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let candidate_id = match known {
+                Some((_, state)) if review_from(&state)? == ReviewState::Rejected => {
+                    counts.suppressed += 1;
+                    continue;
+                }
+                Some((id, _)) => id,
+                None => {
+                    tx.execute(
+                        "INSERT INTO relation_candidate
+                             (subject_name, subject_normalized, predicate,
+                              predicate_normalized, object_name, object_normalized,
+                              source, model_name, review_state, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'unreviewed', ?9)",
+                        params![
+                            proposal.subject_name,
+                            proposal.subject_normalized,
+                            proposal.predicate,
+                            proposal.predicate_normalized,
+                            proposal.object_name,
+                            proposal.object_normalized,
+                            proposal.source.as_str(),
+                            proposal.model_name,
+                            now_ms,
+                        ],
+                    )?;
+                    counts.new_candidates += 1;
+                    tx.last_insert_rowid()
+                }
+            };
+            if insert_mention(
+                &tx,
+                "relation_evidence",
+                candidate_id,
+                &proposal.evidence,
+                now_ms,
+            )? > 0
+            {
+                counts.mentions_added += 1;
+            } else {
+                counts.duplicates += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(counts)
+    }
+
+    fn mentions_of(
+        &self,
+        table: &str,
+        candidate_id: i64,
+    ) -> Result<Vec<MentionRecord>, StoreError> {
+        // `table` is one of two literals from this module, never user input.
+        let sql = format!(
+            "SELECT m.document_id, d.current_path, m.revision_id, m.block_id,
+                    m.raw_start, m.raw_end, m.surface_form, m.evidence_text,
+                    m.source, m.created_at
+             FROM {table} m JOIN document d ON d.document_id = m.document_id
+             WHERE m.candidate_id = ?1 ORDER BY m.created_at, m.rowid"
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement.query_map([candidate_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, i64>(9)?,
+            ))
+        })?;
+        let mut mentions = Vec::new();
+        for row in rows {
+            let (document, path, revision, block, start, end, surface, evidence, source, at) = row?;
+            mentions.push(MentionRecord {
+                document_id: doc_from(&document)?,
+                document_path: path_from(&path)?,
+                revision_id: rev_from(&revision)?,
+                block_id: block.and_then(BlockId::from_stored),
+                raw_start: u64::try_from(start)
+                    .map_err(|_| corrupt("a mention raw start is negative"))?,
+                raw_end: u64::try_from(end)
+                    .map_err(|_| corrupt("a mention raw end is negative"))?,
+                surface_form: surface,
+                evidence_text: evidence,
+                source: source_from(&source)?,
+                created_at_ms: at,
+            });
+        }
+        Ok(mentions)
+    }
+
+    /// Entity candidates with judging context, oldest first; `state`
+    /// keeps one review state (`Unreviewed` is the pending queue).
+    pub fn entity_candidates(
+        &self,
+        state: Option<ReviewState>,
+    ) -> Result<Vec<EntityCandidateRecord>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT candidate_id, name, normalized_name, kind, source, model_name,
+                    review_state, entity_id, created_at
+             FROM entity_candidate
+             WHERE (?1 IS NULL OR review_state = ?1)
+             ORDER BY candidate_id",
+        )?;
+        let rows = statement.query_map(params![state.map(review_text)], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, i64>(8)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (id, name, normalized, kind, source, model, review, entity, at) = row?;
+            let candidate = EntityCandidateId::from_stored(id)
+                .ok_or_else(|| corrupt(format!("`{id}` is not an entity candidate id")))?;
+            records.push(EntityCandidateRecord {
+                id: candidate,
+                name,
+                normalized_name: normalized,
+                kind: kind_from(&kind)?,
+                source: source_from(&source)?,
+                model_name: model,
+                review_state: review_from(&review)?,
+                entity_id: entity.as_deref().map(entity_from).transpose()?,
+                created_at_ms: at,
+                mentions: self.mentions_of("entity_mention", id)?,
+                judgements: self.entity_candidate_judgements(candidate)?,
+            });
+        }
+        Ok(records)
+    }
+
+    /// Every judgement on one entity candidate, oldest first.
+    pub fn entity_candidate_judgements(
+        &self,
+        candidate: EntityCandidateId,
+    ) -> Result<Vec<EntityCandidateJudgement>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT judgement_id, decision, kind, entity_id, decided_by,
+                    reason, supersedes_judgement_id, created_at
+             FROM entity_candidate_judgement
+             WHERE candidate_id = ?1 ORDER BY created_at, rowid",
+        )?;
+        let rows = statement.query_map([candidate.as_stored()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, i64>(7)?,
+            ))
+        })?;
+        let mut judgements = Vec::new();
+        for row in rows {
+            let (id, decision, kind, entity, decided_by, reason, supersedes, at) = row?;
+            judgements.push(
+                EntityCandidateJudgement::new(
+                    judgement_from(&id)?,
+                    candidate,
+                    decision_from(&decision)?,
+                    kind.as_deref().map(kind_from).transpose()?,
+                    entity.as_deref().map(entity_from).transpose()?,
+                    decided_by,
+                    reason,
+                    supersedes.as_deref().map(judgement_from).transpose()?,
+                    at,
+                )
+                .map_err(|e| corrupt(format!("stored judgement is invalid: {e}")))?,
+            );
+        }
+        Ok(judgements)
+    }
+
+    /// Relation candidates with judging context, oldest first.
+    pub fn relation_candidates(
+        &self,
+        state: Option<ReviewState>,
+    ) -> Result<Vec<RelationCandidateRecord>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT candidate_id, subject_name, predicate, object_name, source,
+                    model_name, review_state, relation_id, created_at
+             FROM relation_candidate
+             WHERE (?1 IS NULL OR review_state = ?1)
+             ORDER BY candidate_id",
+        )?;
+        let rows = statement.query_map(params![state.map(review_text)], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, i64>(8)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (id, subject, predicate, object, source, model, review, relation, at) = row?;
+            let candidate = RelationCandidateId::from_stored(id)
+                .ok_or_else(|| corrupt(format!("`{id}` is not a relation candidate id")))?;
+            records.push(RelationCandidateRecord {
+                id: candidate,
+                subject_name: subject,
+                predicate,
+                object_name: object,
+                source: source_from(&source)?,
+                model_name: model,
+                review_state: review_from(&review)?,
+                relation_id: relation.as_deref().map(relation_from).transpose()?,
+                created_at_ms: at,
+                evidence: self.mentions_of("relation_evidence", id)?,
+                judgements: self.relation_candidate_judgements(candidate)?,
+            });
+        }
+        Ok(records)
+    }
+
+    /// Every judgement on one relation candidate, oldest first.
+    pub fn relation_candidate_judgements(
+        &self,
+        candidate: RelationCandidateId,
+    ) -> Result<Vec<RelationCandidateJudgement>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT judgement_id, decision, predicate, relation_id, decided_by,
+                    reason, supersedes_judgement_id, created_at
+             FROM relation_candidate_judgement
+             WHERE candidate_id = ?1 ORDER BY created_at, rowid",
+        )?;
+        let rows = statement.query_map([candidate.as_stored()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, i64>(7)?,
+            ))
+        })?;
+        let mut judgements = Vec::new();
+        for row in rows {
+            let (id, decision, predicate, relation, decided_by, reason, supersedes, at) = row?;
+            judgements.push(
+                RelationCandidateJudgement::new(
+                    judgement_from(&id)?,
+                    candidate,
+                    decision_from(&decision)?,
+                    predicate,
+                    relation.as_deref().map(relation_from).transpose()?,
+                    decided_by,
+                    reason,
+                    supersedes.as_deref().map(judgement_from).transpose()?,
+                    at,
+                )
+                .map_err(|e| corrupt(format!("stored judgement is invalid: {e}")))?,
+            );
+        }
+        Ok(judgements)
+    }
+
+    /// Accepted entities with mention counts, in label order.
+    pub fn entities(&self) -> Result<Vec<EntityRecord>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT e.entity_id, e.canonical_label, e.normalized_name, e.kind,
+                    e.created_at,
+                    (SELECT COUNT(*) FROM entity_mention m
+                     JOIN entity_candidate c ON c.candidate_id = m.candidate_id
+                     WHERE c.entity_id = e.entity_id)
+             FROM entity e ORDER BY e.canonical_label, e.entity_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (id, label, normalized, kind, at, mentions) = row?;
+            records.push(EntityRecord {
+                entity: Entity::new(entity_from(&id)?, label, kind_from(&kind)?)
+                    .map_err(|e| corrupt(format!("stored entity is invalid: {e}")))?,
+                normalized_name: normalized,
+                mention_count: usize::try_from(mentions).unwrap_or(0),
+                created_at_ms: at,
+            });
+        }
+        Ok(records)
+    }
+
+    /// Accepted relations with evidence counts, oldest first.
+    pub fn relations(&self) -> Result<Vec<RelationRecord>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT r.relation_id, r.subject_name, r.predicate, r.object_name,
+                    r.created_at,
+                    (SELECT COUNT(*) FROM relation_evidence ev
+                     JOIN relation_candidate c ON c.candidate_id = ev.candidate_id
+                     WHERE c.relation_id = r.relation_id)
+             FROM relation r ORDER BY r.created_at, r.rowid",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (id, subject, predicate, object, at, evidence) = row?;
+            records.push(RelationRecord {
+                relation: Relation::new(relation_from(&id)?, subject, predicate, object)
+                    .map_err(|e| corrupt(format!("stored relation is invalid: {e}")))?,
+                evidence_count: usize::try_from(evidence).unwrap_or(0),
+                created_at_ms: at,
+            });
+        }
+        Ok(records)
+    }
+
+    /// Judge an entity candidate in one transaction. Acceptance creates
+    /// the entity (with the kind the author chose, defaulting to the
+    /// proposed kind at the caller) and records the judgement naming it;
+    /// rejection records the judgement alone. Changing a rejection into
+    /// an acceptance supersedes the earlier judgement; an accepted
+    /// candidate cannot be judged again, and recording the decision
+    /// already in force is refused.
+    #[allow(clippy::too_many_arguments)]
+    pub fn judge_entity_candidate(
+        &mut self,
+        judgement_id: JudgementId,
+        entity_id: EntityId,
+        candidate: EntityCandidateId,
+        decision: CandidateDecision,
+        kind: Option<EntityKind>,
+        decided_by: &str,
+        reason: Option<String>,
+        now_ms: i64,
+    ) -> Result<(EntityCandidateJudgement, Option<Entity>), StoreError> {
+        let tx = self.connection.transaction()?;
+        let row: Option<(String, String, String)> = tx
+            .query_row(
+                "SELECT name, normalized_name, review_state
+                 FROM entity_candidate WHERE candidate_id = ?1",
+                [candidate.as_stored()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let (name, normalized, current) = match row {
+            Some(row) => row,
+            None => return Err(StoreError::UnknownEntityCandidate(candidate)),
+        };
+        let current = review_from(&current)?;
+        if current == ReviewState::Accepted {
+            return Err(invalid(format!(
+                "entity candidate {candidate} is already accepted; its entity exists"
+            )));
+        }
+        if current == decision.review_state() {
+            return Err(invalid(format!(
+                "entity candidate {candidate} is already {}",
+                current.as_str()
+            )));
+        }
+        let supersedes: Option<String> = tx
+            .query_row(
+                "SELECT judgement_id FROM entity_candidate_judgement
+                 WHERE candidate_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                [candidate.as_stored()],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let mut entity = None;
+        if decision == CandidateDecision::Accept {
+            let kind = kind.ok_or_else(|| {
+                invalid("accepting an entity candidate requires a kind".to_string())
+            })?;
+            let created =
+                Entity::new(entity_id, name.clone(), kind).map_err(|e| invalid(e.to_string()))?;
+            let clash: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM entity WHERE normalized_name = ?1 AND kind = ?2",
+                    params![normalized, kind.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if clash.is_some() {
+                return Err(invalid(format!(
+                    "an entity named {name} of kind {} already exists",
+                    kind.as_str()
+                )));
+            }
+            tx.execute(
+                "INSERT INTO entity (entity_id, canonical_label, normalized_name, kind, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    entity_text(entity_id),
+                    name,
+                    normalized,
+                    kind.as_str(),
+                    now_ms,
+                ],
+            )?;
+            entity = Some(created);
+        }
+
+        let judgement = EntityCandidateJudgement::new(
+            judgement_id,
+            candidate,
+            decision,
+            kind,
+            entity.as_ref().map(|e| e.id()),
+            decided_by,
+            reason,
+            supersedes.as_deref().map(judgement_from).transpose()?,
+            now_ms,
+        )
+        .map_err(|e| invalid(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO entity_candidate_judgement
+                 (judgement_id, candidate_id, decision, kind, entity_id,
+                  decided_by, reason, supersedes_judgement_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                judgement_text(judgement.id()),
+                candidate.as_stored(),
+                decision.as_str(),
+                judgement.kind().map(|kind| kind.as_str()),
+                judgement.entity_id().map(entity_text),
+                judgement.decided_by(),
+                judgement.reason(),
+                judgement.supersedes().map(judgement_text),
+                now_ms,
+            ],
+        )?;
+        tx.execute(
+            "UPDATE entity_candidate SET review_state = ?1, entity_id = ?2
+             WHERE candidate_id = ?3",
+            params![
+                review_text(decision.review_state()),
+                entity.as_ref().map(|e| entity_text(e.id())),
+                candidate.as_stored(),
+            ],
+        )?;
+        tx.commit()?;
+        Ok((judgement, entity))
+    }
+
+    /// Judge a relation candidate in one transaction. Acceptance creates
+    /// the relation with the predicate label the author accepted
+    /// (possibly edited from the proposal; `predicate_normalized` is its
+    /// identity key) and records the judgement naming it. The resurface
+    /// key stays the proposed triple. Same supersession rules as entity
+    /// candidates.
+    #[allow(clippy::too_many_arguments)]
+    pub fn judge_relation_candidate(
+        &mut self,
+        judgement_id: JudgementId,
+        relation_id: RelationId,
+        candidate: RelationCandidateId,
+        decision: CandidateDecision,
+        predicate: Option<(String, String)>,
+        decided_by: &str,
+        reason: Option<String>,
+        now_ms: i64,
+    ) -> Result<(RelationCandidateJudgement, Option<Relation>), StoreError> {
+        let tx = self.connection.transaction()?;
+        let row: Option<(String, String, String, String, String)> = tx
+            .query_row(
+                "SELECT subject_name, subject_normalized, object_name,
+                        object_normalized, review_state
+                 FROM relation_candidate WHERE candidate_id = ?1",
+                [candidate.as_stored()],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let (subject, subject_normalized, object, object_normalized, current) = match row {
+            Some(row) => row,
+            None => return Err(StoreError::UnknownRelationCandidate(candidate)),
+        };
+        let current = review_from(&current)?;
+        if current == ReviewState::Accepted {
+            return Err(invalid(format!(
+                "relation candidate {candidate} is already accepted; its relation exists"
+            )));
+        }
+        if current == decision.review_state() {
+            return Err(invalid(format!(
+                "relation candidate {candidate} is already {}",
+                current.as_str()
+            )));
+        }
+        let supersedes: Option<String> = tx
+            .query_row(
+                "SELECT judgement_id FROM relation_candidate_judgement
+                 WHERE candidate_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                [candidate.as_stored()],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let mut relation = None;
+        let mut accepted_predicate = None;
+        if decision == CandidateDecision::Accept {
+            let (label, normalized) = predicate.ok_or_else(|| {
+                invalid("accepting a relation candidate requires a predicate".to_string())
+            })?;
+            let created =
+                Relation::new(relation_id, subject.clone(), label.clone(), object.clone())
+                    .map_err(|e| invalid(e.to_string()))?;
+            let clash: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM relation
+                     WHERE subject_normalized = ?1 AND predicate_normalized = ?2
+                       AND object_normalized = ?3",
+                    params![subject_normalized, normalized, object_normalized],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if clash.is_some() {
+                return Err(invalid(format!(
+                    "the relation {subject} — {label} — {object} already exists"
+                )));
+            }
+            tx.execute(
+                "INSERT INTO relation
+                     (relation_id, subject_name, subject_normalized, predicate,
+                      predicate_normalized, object_name, object_normalized, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    relation_text(relation_id),
+                    subject,
+                    subject_normalized,
+                    label,
+                    normalized,
+                    object,
+                    object_normalized,
+                    now_ms,
+                ],
+            )?;
+            accepted_predicate = Some(label);
+            relation = Some(created);
+        }
+
+        let judgement = RelationCandidateJudgement::new(
+            judgement_id,
+            candidate,
+            decision,
+            accepted_predicate,
+            relation.as_ref().map(|r| r.id()),
+            decided_by,
+            reason,
+            supersedes.as_deref().map(judgement_from).transpose()?,
+            now_ms,
+        )
+        .map_err(|e| invalid(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO relation_candidate_judgement
+                 (judgement_id, candidate_id, decision, predicate, relation_id,
+                  decided_by, reason, supersedes_judgement_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                judgement_text(judgement.id()),
+                candidate.as_stored(),
+                decision.as_str(),
+                judgement.predicate(),
+                judgement.relation_id().map(relation_text),
+                judgement.decided_by(),
+                judgement.reason(),
+                judgement.supersedes().map(judgement_text),
+                now_ms,
+            ],
+        )?;
+        tx.execute(
+            "UPDATE relation_candidate SET review_state = ?1, relation_id = ?2
+             WHERE candidate_id = ?3",
+            params![
+                review_text(decision.review_state()),
+                relation.as_ref().map(|r| relation_text(r.id())),
+                candidate.as_stored(),
+            ],
+        )?;
+        tx.commit()?;
+        Ok((judgement, relation))
+    }
+}

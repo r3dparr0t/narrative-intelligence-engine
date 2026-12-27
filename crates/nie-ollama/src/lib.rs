@@ -1,6 +1,8 @@
 //! # nie-ollama
 //!
-//! Finds a local [Ollama](https://ollama.com) and lists its models (PRODUCT_REQUIREMENTS UI-4).
+//! Finds a local [Ollama](https://ollama.com), lists its models
+//! (PRODUCT_REQUIREMENTS UI-4), and asks a chosen model to generate text
+//! (entity/relation extraction, DEC-023).
 //!
 //! Every call has timeouts, and failure is never confused with "no models": a refused
 //! connection, a timeout, an HTTP error status and a malformed answer are different errors, and
@@ -313,8 +315,15 @@ fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-/// `GET path` against a normalized address; returns the body of a 2xx answer.
-fn get(address: &str, path: &str, timeouts: &Timeouts) -> Result<Vec<u8>, OllamaError> {
+/// One HTTP request against a normalized address; returns the body of a
+/// 2xx answer. `body` is sent as JSON when present.
+fn request(
+    address: &str,
+    method: &str,
+    path: &str,
+    body: Option<&[u8]>,
+    timeouts: &Timeouts,
+) -> Result<Vec<u8>, OllamaError> {
     let (host, port) = split_normalized(address)
         .ok_or_else(|| OllamaError::Network(format!("not a usable address: {address}")))?;
     let addresses = resolve(&host, port, timeouts.connect)?;
@@ -335,10 +344,20 @@ fn get(address: &str, path: &str, timeouts: &Timeouts) -> Result<Vec<u8>, Ollama
     stream
         .set_write_timeout(Some(timeouts.read))
         .map_err(|e| map_io(&e))?;
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/json\r\nUser-Agent: nie\r\nConnection: close\r\n\r\n"
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/json\r\nUser-Agent: nie\r\nConnection: close\r\n"
     );
+    if let Some(body) = body {
+        request.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        ));
+    }
+    request.push_str("\r\n");
     stream.write_all(request.as_bytes()).map_err(|e| map_io(&e))?;
+    if let Some(body) = body {
+        stream.write_all(body).map_err(|e| map_io(&e))?;
+    }
 
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -426,7 +445,7 @@ fn parse_models(body: &[u8]) -> Result<Vec<OllamaModel>, OllamaError> {
 pub fn list_models(address: &str, timeouts: &Timeouts) -> Result<Vec<OllamaModel>, OllamaError> {
     let normalized =
         normalize_address(address).map_err(|e| OllamaError::Network(format!("not a usable address: {e}")))?;
-    parse_models(&get(&normalized, "/api/tags", timeouts)?)
+    parse_models(&request(&normalized, "GET", "/api/tags", None, timeouts)?)
 }
 
 /// Try the candidates in order and return the first that answers with a model list.
@@ -446,4 +465,43 @@ pub fn discover(candidates: &[String], timeouts: &Timeouts) -> Discovery {
         }
     }
     Discovery::NotFound { attempts }
+}
+
+/// Ask one Ollama model to generate text (`POST /api/generate`), asking
+/// for JSON output at temperature 0: extraction wants the same answer
+/// for the same text, not invention (DEC-023). The returned text is the
+/// model's `response` field, untrusted — the caller validates it
+/// against the source before storing anything. A model that is not
+/// installed answers an HTTP error status, told apart from a refused
+/// connection and from a malformed answer.
+pub fn generate(
+    address: &str,
+    model: &str,
+    prompt: &str,
+    timeouts: &Timeouts,
+) -> Result<String, OllamaError> {
+    let normalized =
+        normalize_address(address).map_err(|e| OllamaError::Network(format!("not a usable address: {e}")))?;
+    let payload = serde_json::json!({
+        "model": model,
+        "prompt": prompt,
+        "stream": false,
+        "format": "json",
+        "options": { "temperature": 0 },
+    })
+    .to_string();
+    let body = request(
+        &normalized,
+        "POST",
+        "/api/generate",
+        Some(payload.as_bytes()),
+        timeouts,
+    )?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|e| OllamaError::Malformed(format!("not JSON: {e}")))?;
+    value
+        .get("response")
+        .and_then(|response| response.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| OllamaError::Malformed("the answer has no `response` text".to_string()))
 }
