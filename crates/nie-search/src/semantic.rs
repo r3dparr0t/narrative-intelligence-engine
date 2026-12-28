@@ -158,6 +158,8 @@ pub fn semantic_hits(
                 stories: Vec::new(),
                 entities: Vec::new(),
                 motifs: Vec::new(),
+                relations: Vec::new(),
+                pending_review: false,
             }
         })
         .collect();

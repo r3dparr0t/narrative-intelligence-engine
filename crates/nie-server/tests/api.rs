@@ -2550,3 +2550,123 @@ async fn document_blocks_are_listed_and_a_block_joins_a_story_by_judgement() {
     assert!(kinds.contains(&"add_membership"), "{kinds:?}");
     assert!(kinds.contains(&"remove_membership"), "{kinds:?}");
 }
+
+#[tokio::test]
+async fn search_filters_by_source_date_and_review_state() {
+    // DEC-031: source=/modified_from=/modified_to=/review= restrict
+    // search and compose; /api/search/filters lists the dropdown
+    // values; unknown source/relation type are named 404s, malformed
+    // instants, inverted ranges and unregistered review values are
+    // 400 invalid naming the field. Hits carry pending_review.
+    let fx = Fx::new();
+    let vault = fx.base.join("vault-search-source");
+    fs::create_dir_all(vault.join("Stories")).unwrap();
+    fs::write(
+        vault.join("Stories/a.md"),
+        "کتاب کهنه و [[مشهد]] در آن بود.\n",
+    )
+    .unwrap();
+    fs::write(vault.join("b.md"), "کتاب تازه روی قفسه ماند.\n").unwrap();
+    let old_ms = 1_700_000_000_000i64;
+    fs::File::options()
+        .write(true)
+        .open(vault.join("Stories/a.md"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(old_ms as u64))
+        .unwrap();
+    fx.call(
+        "PUT",
+        "/api/vault",
+        Some(json!({ "path": vault.to_str().unwrap() })),
+    )
+    .await;
+    fx.call("POST", "/api/job/start", None).await;
+    assert!(fx.ws.jobs().wait_idle(Duration::from_secs(30)));
+    fx.call("POST", "/api/entities/extract", Some(json!({})))
+        .await;
+
+    let (status, body) = fx.call("GET", "/api/search/filters", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["sources"], json!([".", "Stories"]));
+    assert_eq!(body["relation_types"], json!([]));
+
+    let paths = |body: &Value| {
+        let mut paths: Vec<String> = body["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| hit["path"].as_str().unwrap().to_string())
+            .collect();
+        paths.sort();
+        paths
+    };
+    let q = "/api/search?q=%DA%A9%D8%AA%D8%A7%D8%A8"; // کتاب
+    let (status, body) = fx.call("GET", &format!("{q}&source=Stories"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(paths(&body), vec!["Stories/a.md".to_string()]);
+    assert_eq!(body["hits"][0]["pending_review"], true);
+    assert_eq!(body["hits"][0]["relations"], json!([]));
+    let (_, body) = fx.call("GET", &format!("{q}&source=."), None).await;
+    assert_eq!(paths(&body), vec!["b.md".to_string()]);
+    let (_, body) = fx
+        .call(
+            "GET",
+            &format!(
+                "{q}&modified_from={}&modified_to={}",
+                old_ms - 1,
+                old_ms + 1
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(paths(&body), vec!["Stories/a.md".to_string()]);
+    let (_, body) = fx.call("GET", &format!("{q}&review=pending"), None).await;
+    assert_eq!(paths(&body), vec!["Stories/a.md".to_string()]);
+    let (_, body) = fx.call("GET", &format!("{q}&review=none"), None).await;
+    assert_eq!(paths(&body), vec!["b.md".to_string()]);
+    assert_eq!(body["hits"][0]["pending_review"], false);
+
+    for (uri, status_want, code, field) in [
+        (
+            format!("{q}&source=Nowhere"),
+            StatusCode::NOT_FOUND,
+            "unknown_source",
+            None,
+        ),
+        (
+            format!("{q}&relation=knows"),
+            StatusCode::NOT_FOUND,
+            "unknown_relation_type",
+            None,
+        ),
+        (
+            format!("{q}&review=maybe"),
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            Some("review"),
+        ),
+        (
+            format!("{q}&modified_from=soon"),
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            Some("modified_from"),
+        ),
+        (
+            format!(
+                "{q}&modified_from={}&modified_to={}",
+                old_ms + 1,
+                old_ms - 1
+            ),
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            Some("modified_from"),
+        ),
+    ] {
+        let (status, body) = fx.call("GET", &uri, None).await;
+        assert_eq!(status, status_want, "{uri}: {body}");
+        assert_eq!(body["error"]["code"], code, "{uri}: {body}");
+        if let Some(field) = field {
+            assert_eq!(body["error"]["field"], field, "{uri}: {body}");
+        }
+    }
+}

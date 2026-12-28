@@ -448,4 +448,35 @@ fn entity_filter_restricts_semantic_and_hybrid_search() {
         assert_eq!(outcome.results.hits[0].entities.len(), 1);
         assert_eq!(outcome.results.hits[0].entities[0].label, "ایرج");
     }
+    // DEC-031: the source filter restricts semantic and hybrid hits
+    // through the same scope; an unknown source is refused there too.
+    let root_source = nie_app::SearchFilters {
+        entity: Some(entity.id()),
+        source: Some(".".to_string()),
+        ..nie_app::SearchFilters::default()
+    };
+    for mode in [SearchMode::Semantic, SearchMode::Hybrid] {
+        let outcome = fx
+            .ws
+            .search_mode_filtered("سایه", mode, &root_source)
+            .unwrap();
+        let paths: Vec<&str> = outcome
+            .results
+            .hits
+            .iter()
+            .map(|hit| hit.path.as_str())
+            .collect();
+        assert_eq!(paths, vec!["a.md"], "{mode:?}");
+    }
+    assert!(fx
+        .ws
+        .search_mode_filtered(
+            "سایه",
+            SearchMode::Semantic,
+            &nie_app::SearchFilters {
+                source: Some("Nowhere".to_string()),
+                ..nie_app::SearchFilters::default()
+            },
+        )
+        .is_err());
 }

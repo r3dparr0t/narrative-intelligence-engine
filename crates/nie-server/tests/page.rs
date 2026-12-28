@@ -600,3 +600,63 @@ fn the_stories_card_has_the_block_picker() {
         );
     }
 }
+
+#[test]
+fn the_page_has_source_relation_date_and_review_search_filters() {
+    // DEC-031: source, relation-type and review-state dropdowns plus
+    // modified-date inputs in the search card; source/relation values
+    // come from /api/search/filters, disabled with a hint when empty;
+    // hits show relation and pending-review annotation. Bilingual.
+    for id in [
+        "search-source-select",
+        "search-relation-select",
+        "search-review-select",
+        "search-modified-from",
+        "search-modified-to",
+    ] {
+        assert!(
+            PAGE.contains(&format!("id=\"{id}\"")),
+            "the page has no #{id}"
+        );
+    }
+    for param in [
+        "&source=",
+        "&relation=",
+        "&review=",
+        "&modified_from=",
+        "&modified_to=",
+        "/api/search/filters",
+    ] {
+        assert!(PAGE.contains(param), "the page never sends {param}");
+    }
+    for key in [
+        "search_source_filter",
+        "search_all_sources",
+        "search_no_sources",
+        "search_root_source",
+        "search_relation_filter",
+        "search_all_relations",
+        "search_no_relations",
+        "search_review_filter",
+        "search_review_all",
+        "search_review_pending",
+        "search_review_none",
+        "search_modified_from",
+        "search_modified_to",
+        "hit_relation",
+        "hit_pending_review",
+        "error_unknown_source",
+        "error_unknown_relation_type",
+    ] {
+        assert!(PAGE.contains(&format!("\"{key}\"")), "no catalog key {key}");
+    }
+    for word in [
+        "همهٔ منابع",
+        "ریشهٔ گنجینه",
+        "محدود به یک نوع رابطه",
+        "در انتظار بازبینی",
+        "بدون بازبینیِ مانده",
+    ] {
+        assert!(PAGE.contains(word), "no Persian filter wording {word}");
+    }
+}

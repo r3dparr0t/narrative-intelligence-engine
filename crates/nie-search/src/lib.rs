@@ -76,7 +76,7 @@ use std::ops::Range;
 
 use nie_domain::{
     DecodedSource, DocumentId, EntityId, EntityKind, MembershipRole, MotifId, OffsetMapError,
-    RevisionId, StoryId,
+    RelationId, RevisionId, StoryId,
 };
 
 /// How faithfully a match's fragment reproduces its source (contract §4).
@@ -191,6 +191,24 @@ pub struct HitMotif {
     pub occurrence_count: usize,
 }
 
+/// An accepted relation whose evidence sits in a hit document's
+/// active revision (DEC-031): «ایرج — ساکن است در — تهران». Filled by
+/// the composition root like [`HitEntity`]; only evidence naming the
+/// active revision counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HitRelation {
+    /// The relation's identity.
+    pub relation_id: RelationId,
+    /// Subject name, in source form.
+    pub subject: String,
+    /// The predicate the author accepted (the relation type).
+    pub predicate: String,
+    /// Object name, in source form.
+    pub object: String,
+    /// Evidence fragments in the document's active revision.
+    pub evidence_count: usize,
+}
+
 /// One document that matched, with its score broken into its parts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchHit {
@@ -230,6 +248,12 @@ pub struct SearchHit {
     /// Accepted motifs occurring in the document's active revision
     /// (DEC-027), filled by the composition root; empty from the backend.
     pub motifs: Vec<HitMotif>,
+    /// Accepted relations evidenced in the document's active revision
+    /// (DEC-031), filled by the composition root; empty from the backend.
+    pub relations: Vec<HitRelation>,
+    /// A human still owes a judgement on a candidate naming this
+    /// document (DEC-031), filled by the composition root.
+    pub pending_review: bool,
 }
 
 /// The answer to one query.
@@ -741,6 +765,8 @@ impl SearchBackend for InvertedIndex {
                     stories: Vec::new(),
                     entities: Vec::new(),
                     motifs: Vec::new(),
+                    relations: Vec::new(),
+                    pending_review: false,
                 }
             })
             .collect();

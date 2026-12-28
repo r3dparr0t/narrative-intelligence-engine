@@ -962,6 +962,75 @@ impl Store {
         Ok(observations)
     }
 
+    /// Each live document of a root with the source file's modified
+    /// time (Unix ms) at its latest observation of the active
+    /// revision (DEC-031). `None` when the filesystem reported no
+    /// modified time: such a document has no honest date and a date
+    /// filter excludes it rather than guessing.
+    pub fn document_modified_at_ms(
+        &self,
+        root: SourceRootId,
+    ) -> Result<Vec<(DocumentId, Option<i64>)>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT d.document_id,
+                    (SELECT o.source_modified_at FROM revision_observation o
+                     WHERE o.document_id = d.document_id
+                       AND o.revision_id = d.active_revision_id
+                     ORDER BY o.observation_id DESC LIMIT 1)
+             FROM document d
+             WHERE d.source_root_id = ?1 AND d.state = 'live'
+             ORDER BY d.current_path, d.document_id",
+        )?;
+        let rows = statement.query_map([root.as_uuid().to_string()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (document, modified) = row?;
+            out.push((doc_from(&document)?, modified));
+        }
+        Ok(out)
+    }
+
+    /// Documents a human still owes a judgement on (DEC-031): named by
+    /// an unreviewed or needs-more-evidence candidate in any queue —
+    /// continuity hypotheses (both documents), story-membership
+    /// candidates, and entity, relation and motif candidates through
+    /// their evidence. Evidence naming an older revision still counts:
+    /// the judgement is owed whatever the current text says.
+    pub fn pending_review_documents(&self) -> Result<Vec<DocumentId>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT document_id FROM (
+                 SELECT from_document_id AS document_id FROM continuity_hypothesis
+                  WHERE review_state IN ('unreviewed', 'needs_more_evidence')
+                 UNION
+                 SELECT to_document_id FROM continuity_hypothesis
+                  WHERE review_state IN ('unreviewed', 'needs_more_evidence')
+                 UNION
+                 SELECT document_id FROM story_membership_candidate
+                  WHERE review_state IN ('unreviewed', 'needs_more_evidence')
+                 UNION
+                 SELECT m.document_id FROM entity_mention m
+                  JOIN entity_candidate c ON c.candidate_id = m.candidate_id
+                  WHERE c.review_state IN ('unreviewed', 'needs_more_evidence')
+                 UNION
+                 SELECT ev.document_id FROM relation_evidence ev
+                  JOIN relation_candidate c ON c.candidate_id = ev.candidate_id
+                  WHERE c.review_state IN ('unreviewed', 'needs_more_evidence')
+                 UNION
+                 SELECT o.document_id FROM motif_occurrence o
+                  JOIN motif_candidate c ON c.candidate_id = o.candidate_id
+                  WHERE c.review_state IN ('unreviewed', 'needs_more_evidence')
+             ) ORDER BY document_id",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(doc_from(&row?)?);
+        }
+        Ok(out)
+    }
+
     /// Every stored continuity hypothesis, oldest first.
     pub fn hypotheses(&self) -> Result<Vec<StoredHypothesis>, StoreError> {
         let mut statement = self.connection.prepare(

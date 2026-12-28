@@ -85,6 +85,18 @@ impl From<WorkspaceError> for ApiError {
             WorkspaceError::App(AppError::Store(StoreError::UnknownMotif(_))) => {
                 Self::new(StatusCode::NOT_FOUND, "unknown_motif", message)
             }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownSource(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_source", message)
+            }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownRelationType(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_relation_type", message)
+            }
+            WorkspaceError::App(AppError::Store(StoreError::InvalidSearchFilter(_))) => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message,
+                field: None,
+            },
             WorkspaceError::App(AppError::Store(StoreError::UnknownDocument(_))) => {
                 Self::new(StatusCode::NOT_FOUND, "unknown_document", message)
             }

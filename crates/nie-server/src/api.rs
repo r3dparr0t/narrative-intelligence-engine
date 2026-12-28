@@ -55,6 +55,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/job/stop", post(job_stop))
         .route("/api/scan/preview", post(post_scan_preview))
         .route("/api/search", get(get_search))
+        .route("/api/search/filters", get(get_search_filters))
         .route(
             "/api/search/index",
             get(get_semantic_index).post(post_semantic_index),
@@ -599,6 +600,14 @@ fn search_json(outcome: &SearchOutcome) -> Value {
                 "label": motif.label,
                 "occurrence_count": motif.occurrence_count,
             })).collect::<Vec<_>>(),
+            "relations": hit.relations.iter().map(|relation| json!({
+                "relation_id": relation.relation_id.as_uuid().to_string(),
+                "subject": relation.subject,
+                "predicate": relation.predicate,
+                "object": relation.object,
+                "evidence_count": relation.evidence_count,
+            })).collect::<Vec<_>>(),
+            "pending_review": hit.pending_review,
         })).collect::<Vec<_>>(),
     })
 }
@@ -612,9 +621,19 @@ fn search_json(outcome: &SearchOutcome) -> Value {
 /// `entity=<id>` and `motif=<id>` restrict to documents where that
 /// accepted entity is mentioned / that accepted motif occurs in the
 /// active revision (DEC-027); unknown ids are 404 `unknown_entity` /
-/// `unknown_motif`. All filters combine (AND) and apply before the cap
-/// in every mode; hits are annotated with the accepted entities and
-/// motifs present, filtered or not.
+/// `unknown_motif`. `source=<folder>` restricts to a top-level folder
+/// of the vault (`.` is its root), `relation=<predicate>` to
+/// documents where an accepted relation with that exact predicate is
+/// evidenced in the active revision, `modified_from`/`modified_to`
+/// (Unix ms instants) to the source file's last-modified time, and
+/// `review=pending|none` to documents a judgement is still owed on
+/// or not (DEC-031); an unknown source or relation type is 404
+/// `unknown_source` / `unknown_relation_type`, a malformed instant,
+/// an inverted range or an unregistered review value is 400
+/// `invalid` with the field named. All filters combine (AND) and
+/// apply before the cap in every mode; hits are annotated with the
+/// accepted entities, motifs and relations present and whether
+/// review is owed, filtered or not.
 /// `mode=lexical|semantic|hybrid` picks the ranking (DEC-025; lexical
 /// is the default, an unregistered mode is 400 `invalid`). Semantic
 /// and hybrid answers carry the index status; a hybrid answer whose
@@ -665,6 +684,38 @@ async fn get_search(
             field: Some("motif"),
         })?),
     };
+    let instant = |field: &'static str| -> Result<Option<i64>, ApiError> {
+        match query.get(field) {
+            None => Ok(None),
+            Some(raw) => raw.parse::<i64>().map(Some).map_err(|_| ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: format!("`{raw}` is not a Unix-ms instant"),
+                field: Some(field),
+            }),
+        }
+    };
+    let modified_from_ms = instant("modified_from")?;
+    let modified_to_ms = instant("modified_to")?;
+    if let (Some(from), Some(to)) = (modified_from_ms, modified_to_ms) {
+        if from > to {
+            return Err(ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: "the modified-from instant is after the modified-to instant".to_string(),
+                field: Some("modified_from"),
+            });
+        }
+    }
+    let review = match query.get("review") {
+        None => None,
+        Some(raw) => Some(nie_app::ReviewFilter::parse(raw).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{raw}` is not a review state"),
+            field: Some("review"),
+        })?),
+    };
     let mode = match query.get("mode") {
         None => SearchMode::Lexical,
         Some(raw) => SearchMode::parse(raw).ok_or_else(|| ApiError {
@@ -679,6 +730,11 @@ async fn get_search(
         role,
         entity,
         motif,
+        source: query.get("source").cloned(),
+        relation_type: query.get("relation").cloned(),
+        modified_from_ms,
+        modified_to_ms,
+        review,
     };
     let workspace = app.workspace().clone();
     let outcome = tokio::task::spawn_blocking(move || {
@@ -693,6 +749,18 @@ async fn get_search(
                 )
             })??;
     Ok(Json(search_json(&outcome)))
+}
+
+/// `GET /api/search/filters` — the source and relation-type values
+/// the search dropdowns offer (DEC-031): top-level folders present
+/// among the active vault's live documents (`.` for its root) and
+/// predicates of accepted relations. No vault is 409 `no_vault`.
+async fn get_search_filters(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let values = app.workspace().search_filter_values()?;
+    Ok(Json(json!({
+        "sources": values.sources,
+        "relation_types": values.relation_types,
+    })))
 }
 
 /// `GET /api/search/index` — the semantic index status for the chosen

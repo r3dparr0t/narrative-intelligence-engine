@@ -36,7 +36,8 @@ pub use continuity::{HypothesisDocument, HypothesisRecord};
 pub use embeddings::{NewEmbeddingChunk, StoredEmbeddingChunk};
 pub use entities::{
     EntityCandidateRecord, EntityPresenceRecord, EntityRecord, MentionRecord, NewEntityCandidate,
-    NewMention, NewRelationCandidate, ProposalCounts, RelationCandidateRecord, RelationRecord,
+    NewMention, NewRelationCandidate, ProposalCounts, RelationCandidateRecord,
+    RelationPresenceRecord, RelationRecord,
 };
 pub use error::{IntegrityProblem, StoreError};
 pub use membership_candidates::{MembershipCandidateRecord, NewMembershipCandidate};

@@ -570,3 +570,289 @@ fn entity_filter_applies_before_the_hit_cap() {
     assert_eq!(hit_paths(&results), vec!["z.md"]);
     assert_eq!(results.documents_searched, 1);
 }
+
+// ---- source, relation-type, date and review-state filters (DEC-031) ----------------
+
+use nie_app::ReviewFilter;
+
+#[test]
+fn source_date_and_review_filters_compose() {
+    let fx = Fx::new();
+    let vault = fx.base.join("vault");
+    fs::create_dir_all(vault.join("Stories")).unwrap();
+    fs::create_dir_all(vault.join("Notes")).unwrap();
+    fs::write(
+        vault.join("Stories/a.md"),
+        "کتاب کهنه و [[مشهد]] در آن بود.\n",
+    )
+    .unwrap();
+    fs::write(vault.join("Notes/b.md"), "کتاب تازه روی قفسه ماند.\n").unwrap();
+    fs::write(vault.join("c.md"), "کتاب ریشه زیر درخت افتاد.\n").unwrap();
+    // a.md was last modified at a known instant; the others are new.
+    let old_ms = 1_700_000_000_000i64;
+    fs::File::options()
+        .write(true)
+        .open(vault.join("Stories/a.md"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(old_ms as u64))
+        .unwrap();
+    fx.ws.switch_vault(&vault).unwrap();
+    fx.ingest();
+    // Extraction proposes مشهد from a.md only: a.md alone awaits review.
+    fx.ws.extract_entities().unwrap();
+
+    let values = fx.ws.search_filter_values().unwrap();
+    assert_eq!(values.sources, vec![".", "Notes", "Stories"]);
+    assert!(values.relation_types.is_empty());
+
+    let by = |filters: SearchFilters| {
+        hit_paths(&fx.ws.search_filtered_by("کتاب", &filters).unwrap())
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        by(SearchFilters {
+            source: Some("Stories".to_string()),
+            ..SearchFilters::default()
+        }),
+        vec!["Stories/a.md".to_string()]
+    );
+    assert_eq!(
+        by(SearchFilters {
+            source: Some(".".to_string()),
+            ..SearchFilters::default()
+        }),
+        vec!["c.md".to_string()],
+        "the vault root is a source of its own"
+    );
+    assert_eq!(
+        by(SearchFilters {
+            modified_from_ms: Some(old_ms - 1),
+            modified_to_ms: Some(old_ms + 1),
+            ..SearchFilters::default()
+        }),
+        vec!["Stories/a.md".to_string()]
+    );
+    assert_eq!(
+        by(SearchFilters {
+            modified_from_ms: Some(old_ms + 1),
+            ..SearchFilters::default()
+        }),
+        vec!["Notes/b.md".to_string(), "c.md".to_string()]
+    );
+    assert_eq!(
+        by(SearchFilters {
+            review: Some(ReviewFilter::Pending),
+            ..SearchFilters::default()
+        }),
+        vec!["Stories/a.md".to_string()]
+    );
+    assert_eq!(
+        by(SearchFilters {
+            review: Some(ReviewFilter::None),
+            ..SearchFilters::default()
+        }),
+        vec!["Notes/b.md".to_string(), "c.md".to_string()]
+    );
+    // All of them together are AND.
+    assert_eq!(
+        by(SearchFilters {
+            source: Some("Stories".to_string()),
+            review: Some(ReviewFilter::Pending),
+            modified_to_ms: Some(old_ms + 1),
+            ..SearchFilters::default()
+        }),
+        vec!["Stories/a.md".to_string()]
+    );
+    assert!(by(SearchFilters {
+        source: Some("Notes".to_string()),
+        review: Some(ReviewFilter::Pending),
+        ..SearchFilters::default()
+    })
+    .is_empty());
+
+    // Hits say whether review is still owed on them.
+    let all = fx.ws.search("کتاب").unwrap();
+    let a = all
+        .hits
+        .iter()
+        .find(|hit| hit.path == "Stories/a.md")
+        .unwrap();
+    assert!(a.pending_review);
+    let b = all
+        .hits
+        .iter()
+        .find(|hit| hit.path == "Notes/b.md")
+        .unwrap();
+    assert!(!b.pending_review);
+
+    // Unknown source and an inverted range are refused, never empty.
+    assert!(matches!(
+        fx.ws.search_filtered_by(
+            "کتاب",
+            &SearchFilters {
+                source: Some("Nowhere".to_string()),
+                ..SearchFilters::default()
+            },
+        ),
+        Err(WorkspaceError::App(AppError::Store(
+            StoreError::UnknownSource(_)
+        )))
+    ));
+    assert!(matches!(
+        fx.ws.search_filtered_by(
+            "کتاب",
+            &SearchFilters {
+                modified_from_ms: Some(old_ms + 1),
+                modified_to_ms: Some(old_ms - 1),
+                ..SearchFilters::default()
+            },
+        ),
+        Err(WorkspaceError::App(AppError::Store(
+            StoreError::InvalidSearchFilter(_)
+        )))
+    ));
+}
+
+/// A fake Ollama answering every generate request with `response`.
+fn fake_generate_ollama(response: &'static str) -> String {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            let mut body_len = None;
+            loop {
+                match stream.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        request.extend_from_slice(&buffer[..n]);
+                        if body_len.is_none() {
+                            if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let head = String::from_utf8_lossy(&request[..end]).to_lowercase();
+                                body_len = head
+                                    .lines()
+                                    .find_map(|line| line.strip_prefix("content-length:"))
+                                    .and_then(|value| value.trim().parse::<usize>().ok())
+                                    .map(|len| end + 4 + len);
+                            }
+                        }
+                        if body_len.is_some_and(|total| request.len() >= total) {
+                            break;
+                        }
+                    }
+                }
+            }
+            let body = format!(
+                "{{\"response\":{},\"done\":true}}",
+                serde_json::to_string(response).unwrap()
+            );
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(answer.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    address
+}
+
+#[test]
+fn relation_type_filter_uses_accepted_relations_with_current_evidence() {
+    let fx = Fx::new();
+    let vault = fx.vault(&[
+        ("a.md", "کتاب ایرج در تهران زندگی می‌کرد.\n"),
+        ("b.md", "کتاب دیگری بی‌ربط ماند.\n"),
+    ]);
+    fx.ws.switch_vault(&vault).unwrap();
+    fx.ingest();
+    let address = fake_generate_ollama(
+        r#"{"entities":[],"relations":[{"subject":"ایرج","predicate":"زندگی می‌کند در","object":"تهران","evidence":"ایرج در تهران زندگی می‌کرد"}]}"#,
+    );
+    fx.ws.change_ollama_address(Some(address)).unwrap();
+    fx.ws
+        .change_ollama_model(Some("fake-model".to_string()))
+        .unwrap();
+    fx.ws.extract_entities().unwrap();
+
+    // A pending candidate's predicate is not a filterable relation type.
+    assert!(matches!(
+        fx.ws.search_filtered_by(
+            "کتاب",
+            &SearchFilters {
+                relation_type: Some("زندگی می‌کند در".to_string()),
+                ..SearchFilters::default()
+            },
+        ),
+        Err(WorkspaceError::App(AppError::Store(
+            StoreError::UnknownRelationType(_)
+        )))
+    ));
+
+    let candidate = fx
+        .ws
+        .relation_candidates(Some(ReviewState::Unreviewed))
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("relation proposed");
+    fx.ws
+        .accept_relation_candidate(candidate.id, Some("ساکن است در".to_string()), &judgement())
+        .unwrap();
+
+    let values = fx.ws.search_filter_values().unwrap();
+    assert_eq!(values.relation_types, vec!["ساکن است در"]);
+    let results = fx
+        .ws
+        .search_filtered_by(
+            "کتاب",
+            &SearchFilters {
+                relation_type: Some("ساکن است در".to_string()),
+                ..SearchFilters::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(hit_paths(&results), vec!["a.md"]);
+    assert_eq!(results.hits[0].relations.len(), 1);
+    assert_eq!(results.hits[0].relations[0].subject, "ایرج");
+    assert_eq!(results.hits[0].relations[0].predicate, "ساکن است در");
+    assert_eq!(results.hits[0].relations[0].object, "تهران");
+    assert!(results.hits[0].relations[0].evidence_count >= 1);
+    // The pre-edit predicate no longer names an accepted relation type.
+    assert!(matches!(
+        fx.ws.search_filtered_by(
+            "کتاب",
+            &SearchFilters {
+                relation_type: Some("زندگی می‌کند در".to_string()),
+                ..SearchFilters::default()
+            },
+        ),
+        Err(WorkspaceError::App(AppError::Store(
+            StoreError::UnknownRelationType(_)
+        )))
+    ));
+
+    // Edit the evidence away: stale evidence neither includes nor annotates.
+    fs::write(vault.join("a.md"), "کتاب ایرج رفت.\n").unwrap();
+    fx.ingest();
+    let results = fx
+        .ws
+        .search_filtered_by(
+            "کتاب",
+            &SearchFilters {
+                relation_type: Some("ساکن است در".to_string()),
+                ..SearchFilters::default()
+            },
+        )
+        .unwrap();
+    assert!(results.hits.is_empty());
+    let all = fx.ws.search("کتاب").unwrap();
+    let a = all.hits.iter().find(|hit| hit.path == "a.md").unwrap();
+    assert!(a.relations.is_empty());
+}

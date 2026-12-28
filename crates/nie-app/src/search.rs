@@ -11,7 +11,10 @@
 //! Merged entities and motifs (DEC-029) filter as one group, transitively,
 //! like merged stories; annotation still names the record actually
 //! present in the document, with group members sorted first so the
-//! display cap never hides why a hit matched.
+//! display cap never hides why a hit matched. Source, relation-type,
+//! modified-date and review-state filtering (DEC-031) reads the same
+//! way: fresh from the store on every search, AND-composed with the
+//! rest, before the hit cap in every mode.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
@@ -23,7 +26,8 @@ use nie_domain::{
     SourceRootId, StoryId, StoryLinkKind,
 };
 use nie_search::{
-    HitEntity, HitMotif, HitStory, InvertedIndex, SearchBackend, SearchDocument, SearchResults,
+    HitEntity, HitMotif, HitRelation, HitStory, InvertedIndex, SearchBackend, SearchDocument,
+    SearchResults,
 };
 use nie_storage::{StoreError, StoredDocument};
 
@@ -264,11 +268,65 @@ fn motif_merge_closure(app: &App, motif: MotifId) -> Result<BTreeSet<MotifId>, A
     }
 }
 
-/// The filters one search can carry (DEC-021, DEC-027). Every present
-/// filter must hold (AND), matching how story and role already combine;
-/// each names at most one story, role, entity or motif, like the page's
-/// dropdowns. Only accepted entities and motifs are filterable.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Whether a document still awaits a human judgement (DEC-031): an
+/// unreviewed or needs-more-evidence candidate in any queue —
+/// continuity, story membership, entity, relation, motif — names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewFilter {
+    /// Only documents a judgement is still owed on.
+    Pending,
+    /// Only documents with nothing awaiting judgement.
+    None,
+}
+
+impl ReviewFilter {
+    /// Stable text for the API.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReviewFilter::Pending => "pending",
+            ReviewFilter::None => "none",
+        }
+    }
+
+    /// Inverse of [`ReviewFilter::as_str`].
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "pending" => ReviewFilter::Pending,
+            "none" => ReviewFilter::None,
+            _ => return None,
+        })
+    }
+}
+
+/// The source of a vault-relative path (DEC-031): its top-level
+/// folder, or `.` for a note at the vault root. Search already runs
+/// inside one active vault, so the source root itself cannot divide
+/// results; the folder a note lives in is the honest subdivision the
+/// data carries.
+pub(crate) fn source_of(path: &str) -> &str {
+    match path.split_once('/') {
+        Some((folder, _)) => folder,
+        None => ".",
+    }
+}
+
+/// The values the source and relation-type dropdowns offer (DEC-031):
+/// sources present among the active vault's live documents, and
+/// predicates of accepted relations. Both sorted, duplicates removed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchFilterValues {
+    /// Top-level folders present, `.` for the vault root.
+    pub sources: Vec<String>,
+    /// Predicates of accepted relations (the relation types).
+    pub relation_types: Vec<String>,
+}
+
+/// The filters one search can carry (DEC-021, DEC-027, DEC-031).
+/// Every present filter must hold (AND), matching how story and role
+/// already combine; each names at most one value, like the page's
+/// dropdowns. Only accepted entities, motifs and relations are
+/// filterable.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchFilters {
     /// Restrict to a story's current members (merge partners included).
     pub story: Option<StoryId>,
@@ -280,6 +338,21 @@ pub struct SearchFilters {
     /// Restrict to documents where this accepted motif — or a motif
     /// merged with it (DEC-029) — occurs in their active revision.
     pub motif: Option<MotifId>,
+    /// Restrict to one source (DEC-031): a top-level folder of the
+    /// active vault, or `.` for notes at its root.
+    pub source: Option<String>,
+    /// Restrict to documents where an accepted relation with this
+    /// exact predicate is evidenced in the active revision (DEC-031).
+    pub relation_type: Option<String>,
+    /// Restrict to documents whose source file was last modified at
+    /// or after this instant (Unix ms, DEC-031). A document with no
+    /// recorded modified time never matches a date filter.
+    pub modified_from_ms: Option<i64>,
+    /// Restrict to documents whose source file was last modified at
+    /// or before this instant (Unix ms, DEC-031).
+    pub modified_to_ms: Option<i64>,
+    /// Restrict by whether a judgement is still owed (DEC-031).
+    pub review: Option<ReviewFilter>,
 }
 
 /// Most entities or motifs annotated on one hit (DEC-027). The filtered
@@ -297,8 +370,11 @@ pub(crate) struct SearchScope {
     by_document: HashMap<DocumentId, Vec<ResolvedMembership>>,
     entities_by_document: HashMap<DocumentId, Vec<HitEntity>>,
     motifs_by_document: HashMap<DocumentId, Vec<HitMotif>>,
+    relations_by_document: HashMap<DocumentId, Vec<HitRelation>>,
+    pending_review: BTreeSet<DocumentId>,
     entity_filter: Option<BTreeSet<EntityId>>,
     motif_filter: Option<BTreeSet<MotifId>>,
+    relation_filter: Option<String>,
 }
 
 /// Resolve the filters against current memberships and accepted
@@ -310,7 +386,26 @@ pub(crate) struct SearchScope {
 /// mentions or occurrences naming an older revision — neither
 /// includes nor annotates. An unknown story, entity or motif is
 /// refused, never silently an empty answer.
-pub(crate) fn search_scope(app: &App, filters: &SearchFilters) -> Result<SearchScope, AppError> {
+///
+/// Source, relation-type, modified-date and review-state filters
+/// (DEC-031) resolve against the active vault's live documents the
+/// same way: a source no live document sits under and a predicate no
+/// accepted relation carries are refused, an inverted date range is
+/// refused, and a document with no recorded modified time matches no
+/// date filter.
+pub(crate) fn search_scope(
+    app: &App,
+    vault: SourceRootId,
+    filters: &SearchFilters,
+) -> Result<SearchScope, AppError> {
+    if let (Some(from), Some(to)) = (filters.modified_from_ms, filters.modified_to_ms) {
+        if from > to {
+            return Err(StoreError::InvalidSearchFilter(
+                "the modified-from instant is after the modified-to instant".to_string(),
+            )
+            .into());
+        }
+    }
     let closure = filters.story.map(|id| merge_closure(app, id)).transpose()?;
     let memberships = current_memberships(app)?;
 
@@ -388,6 +483,78 @@ pub(crate) fn search_scope(app: &App, filters: &SearchFilters) -> Result<SearchS
         );
     }
 
+    // Relation presence is read even unfiltered: hits are annotated
+    // either way (DEC-031).
+    let relation_presence = app.store().relation_presence()?;
+    if let Some(predicate) = &filters.relation_type {
+        if !app
+            .store()
+            .relations()?
+            .iter()
+            .any(|record| record.relation.predicate() == predicate)
+        {
+            return Err(StoreError::UnknownRelationType(predicate.clone()).into());
+        }
+        restrict(
+            relation_presence
+                .iter()
+                .filter(|presence| &presence.predicate == predicate)
+                .map(|presence| presence.document_id)
+                .collect(),
+        );
+    }
+    // Pending review is read even unfiltered: hits say whether a
+    // judgement is still owed on them (DEC-031).
+    let pending_review: BTreeSet<DocumentId> = app
+        .store()
+        .pending_review_documents()?
+        .into_iter()
+        .collect();
+    if filters.source.is_some()
+        || filters.modified_from_ms.is_some()
+        || filters.modified_to_ms.is_some()
+        || filters.review.is_some()
+    {
+        let live = live_documents(app, vault)?;
+        if let Some(source) = &filters.source {
+            let set: BTreeSet<DocumentId> = live
+                .iter()
+                .filter(|document| source_of(document.path.as_str()) == source)
+                .map(|document| document.document_id)
+                .collect();
+            if set.is_empty() {
+                return Err(StoreError::UnknownSource(source.clone()).into());
+            }
+            restrict(set);
+        }
+        if filters.modified_from_ms.is_some() || filters.modified_to_ms.is_some() {
+            restrict(
+                app.store()
+                    .document_modified_at_ms(vault)?
+                    .into_iter()
+                    .filter(|(_, modified)| {
+                        modified.is_some_and(|at| {
+                            filters.modified_from_ms.is_none_or(|from| at >= from)
+                                && filters.modified_to_ms.is_none_or(|to| at <= to)
+                        })
+                    })
+                    .map(|(document, _)| document)
+                    .collect(),
+            );
+        }
+        if let Some(review) = filters.review {
+            restrict(
+                live.iter()
+                    .map(|document| document.document_id)
+                    .filter(|document| match review {
+                        ReviewFilter::Pending => pending_review.contains(document),
+                        ReviewFilter::None => !pending_review.contains(document),
+                    })
+                    .collect(),
+            );
+        }
+    }
+
     let mut by_document: HashMap<DocumentId, Vec<ResolvedMembership>> = HashMap::new();
     for membership in memberships {
         by_document
@@ -418,13 +585,29 @@ pub(crate) fn search_scope(app: &App, filters: &SearchFilters) -> Result<SearchS
                 occurrence_count: presence.occurrence_count,
             });
     }
+    let mut relations_by_document: HashMap<DocumentId, Vec<HitRelation>> = HashMap::new();
+    for presence in relation_presence {
+        relations_by_document
+            .entry(presence.document_id)
+            .or_default()
+            .push(HitRelation {
+                relation_id: presence.relation_id,
+                subject: presence.subject_name,
+                predicate: presence.predicate,
+                object: presence.object_name,
+                evidence_count: presence.evidence_count,
+            });
+    }
     Ok(SearchScope {
         eligible,
         by_document,
         entities_by_document,
         motifs_by_document,
+        relations_by_document,
+        pending_review,
         entity_filter: entity_group,
         motif_filter: motif_group,
+        relation_filter: filters.relation_type.clone(),
     })
 }
 
@@ -444,9 +627,11 @@ pub(crate) fn run(index: &InvertedIndex, query: &str, scope: &SearchScope) -> Se
 
 /// Annotate each hit with the document's current memberships (all of
 /// them, filtered or not), the accepted entities present in its
-/// active revision and the accepted motifs occurring there, and mark
-/// matches lying inside a member block of the indexed revision
-/// (DEC-021, DEC-027). Shared by lexical, semantic and hybrid hits
+/// active revision, the accepted motifs occurring there, the
+/// accepted relations evidenced there and whether review is still
+/// owed on it, and mark matches lying inside a member block of the
+/// indexed revision (DEC-021, DEC-027, DEC-031). Shared by lexical,
+/// semantic and hybrid hits
 /// (DEC-025): everything is read fresh, so no index ever serves stale
 /// membership or stale evidence. Annotation replaces, never stacks.
 pub(crate) fn annotate(results: &mut SearchResults, scope: &SearchScope) {
@@ -487,6 +672,27 @@ pub(crate) fn annotate(results: &mut SearchResults, scope: &SearchScope) {
             motifs.truncate(MAX_HIT_ANNOTATIONS);
             hit.motifs = motifs;
         }
+        if let Some(relations) = scope.relations_by_document.get(&hit.document_id) {
+            let mut relations = relations.clone();
+            relations.sort_by(|a, b| {
+                let filtered = |relation: &HitRelation| {
+                    scope
+                        .relation_filter
+                        .as_ref()
+                        .is_some_and(|predicate| &relation.predicate == predicate)
+                };
+                filtered(b)
+                    .cmp(&filtered(a))
+                    .then_with(|| b.evidence_count.cmp(&a.evidence_count))
+                    .then_with(|| a.predicate.cmp(&b.predicate))
+                    .then_with(|| a.subject.cmp(&b.subject))
+                    .then_with(|| a.object.cmp(&b.object))
+                    .then_with(|| a.relation_id.as_uuid().cmp(&b.relation_id.as_uuid()))
+            });
+            relations.truncate(MAX_HIT_ANNOTATIONS);
+            hit.relations = relations;
+        }
+        hit.pending_review = scope.pending_review.contains(&hit.document_id);
         let Some(memberships) = scope.by_document.get(&hit.document_id) else {
             continue;
         };

@@ -114,6 +114,13 @@
       <select id="search-motif-select" data-i18n-title="search_motif_filter"></select>
       <button id="search-button" type="button" class="primary" data-i18n="search_button">Search</button>
     </div>
+    <div class="row">
+      <select id="search-source-select" data-i18n-title="search_source_filter"></select>
+      <select id="search-relation-select" data-i18n-title="search_relation_filter"></select>
+      <select id="search-review-select" data-i18n-title="search_review_filter"></select>
+      <input id="search-modified-from" type="date" data-i18n-title="search_modified_from">
+      <input id="search-modified-to" type="date" data-i18n-title="search_modified_to">
+    </div>
     <p id="search-status" class="muted" aria-live="polite"></p>
     <ul id="search-results"></ul>
     <div class="row">
@@ -360,10 +367,27 @@ const CATALOGS = {
     "search_all_motifs": "All motifs",
     "search_no_entities": "No accepted entities yet",
     "search_no_motifs": "No accepted motifs yet",
+    "search_source_filter": "Limit to a source folder",
+    "search_all_sources": "All sources",
+    "search_no_sources": "No sources yet",
+    "search_root_source": "Vault root",
+    "search_relation_filter": "Limit to a relation type",
+    "search_all_relations": "All relation types",
+    "search_no_relations": "No accepted relations yet",
+    "search_review_filter": "Review state",
+    "search_review_all": "Any review state",
+    "search_review_pending": "Awaiting review",
+    "search_review_none": "Nothing awaiting review",
+    "search_modified_from": "File last modified on or after this day",
+    "search_modified_to": "File last modified on or before this day",
     "hit_entity": "{label} ({kind})",
     "hit_motif": "motif: {label}",
+    "hit_relation": "relation: {subject} — {predicate} — {object}",
+    "hit_pending_review": "awaiting review",
     "error_unknown_entity": "That entity does not exist.",
     "error_unknown_motif": "That motif does not exist.",
+    "error_unknown_source": "That source is not in this vault.",
+    "error_unknown_relation_type": "No accepted relation has that type.",
     "search_mode": "Search mode",
     "search_mode_lexical": "By words",
     "search_mode_semantic": "By meaning",
@@ -698,10 +722,27 @@ const CATALOGS = {
     "search_all_motifs": "همهٔ موتیف‌ها",
     "search_no_entities": "هنوز موجودیت پذیرفته‌شده‌ای نیست",
     "search_no_motifs": "هنوز موتیف پذیرفته‌شده‌ای نیست",
+    "search_source_filter": "محدود به یک منبع",
+    "search_all_sources": "همهٔ منابع",
+    "search_no_sources": "هنوز منبعی نیست",
+    "search_root_source": "ریشهٔ گنجینه",
+    "search_relation_filter": "محدود به یک نوع رابطه",
+    "search_all_relations": "همهٔ نوع‌های رابطه",
+    "search_no_relations": "هنوز رابطهٔ پذیرفته‌شده‌ای نیست",
+    "search_review_filter": "وضعیت بازبینی",
+    "search_review_all": "هر وضعیت بازبینی",
+    "search_review_pending": "در انتظار بازبینی",
+    "search_review_none": "بدون بازبینیِ مانده",
+    "search_modified_from": "آخرین ویرایش فایل از این روز به بعد",
+    "search_modified_to": "آخرین ویرایش فایل تا پایان این روز",
     "hit_entity": "{label} ({kind})",
     "hit_motif": "موتیف: {label}",
+    "hit_relation": "رابطه: {subject} — {predicate} — {object}",
+    "hit_pending_review": "در انتظار بازبینی",
     "error_unknown_entity": "چنین موجودیتی وجود ندارد.",
     "error_unknown_motif": "چنین موتیفی وجود ندارد.",
+    "error_unknown_source": "چنین منبعی در این گنجینه نیست.",
+    "error_unknown_relation_type": "رابطهٔ پذیرفته‌شده‌ای با این نوع نیست.",
     "search_mode": "شیوهٔ جست‌وجو",
     "search_mode_lexical": "واژگانی",
     "search_mode_semantic": "معنایی",
@@ -934,6 +975,10 @@ let searchStoryId = "";    // story filter selection ("" = all stories), survive
 let searchRole = "";       // role filter selection ("" = all roles)
 let searchEntityId = "";   // entity filter selection ("" = all entities, DEC-027)
 let searchMotifId = "";    // motif filter selection ("" = all motifs, DEC-027)
+let searchSource = "";     // source filter selection ("" = all sources, DEC-031)
+let searchRelation = "";   // relation-type filter selection ("" = all types, DEC-031)
+let searchReview = "";     // review filter: "", "pending" or "none" (DEC-031)
+let searchFilterValues = null; // last /api/search/filters answer (DEC-031)
 let searchMode = "lexical"; // ranking mode: lexical, semantic or hybrid (DEC-025)
 let semanticStatus = null;  // last /api/search/index answer
 let indexing = false;       // a semantic indexing request is in flight
@@ -1438,6 +1483,22 @@ function renderSearch() {
       line.textContent = t("hit_motif", { label: motif.label });
       li.appendChild(line);
     }
+    for (const relation of hit.relations || []) {
+      const line = document.createElement("div");
+      line.className = "hit-story";
+      line.textContent = t("hit_relation", {
+        subject: relation.subject,
+        predicate: relation.predicate,
+        object: relation.object,
+      });
+      li.appendChild(line);
+    }
+    if (hit.pending_review) {
+      const line = document.createElement("div");
+      line.className = "hit-story";
+      line.textContent = t("hit_pending_review");
+      li.appendChild(line);
+    }
     for (const match of hit.matches) li.appendChild(matchLine(match));
     list.appendChild(li);
   }
@@ -1456,6 +1517,19 @@ async function runSearch() {
   if (searchRole) path += "&role=" + encodeURIComponent(searchRole);
   if (searchEntityId) path += "&entity=" + encodeURIComponent(searchEntityId);
   if (searchMotifId) path += "&motif=" + encodeURIComponent(searchMotifId);
+  if (searchSource) path += "&source=" + encodeURIComponent(searchSource);
+  if (searchRelation) path += "&relation=" + encodeURIComponent(searchRelation);
+  if (searchReview) path += "&review=" + encodeURIComponent(searchReview);
+  // Date inputs name local calendar days; the API takes instants, so
+  // "from" is the day's local start and "to" its local end (DEC-031).
+  const modifiedFrom = $("search-modified-from").value;
+  if (modifiedFrom) {
+    path += "&modified_from=" + new Date(modifiedFrom + "T00:00:00").getTime();
+  }
+  const modifiedTo = $("search-modified-to").value;
+  if (modifiedTo) {
+    path += "&modified_to=" + new Date(modifiedTo + "T23:59:59.999").getTime();
+  }
   searchAnswer = await api("GET", path);
   if (searchAnswer.semantic_status) {
     semanticStatus = searchAnswer.semantic_status;
@@ -1548,6 +1622,53 @@ function renderSearchFilters() {
   motifSelect.value = searchMotifId;
   if (motifSelect.value !== searchMotifId) searchMotifId = motifSelect.value;
   motifSelect.disabled = motifs.length === 0;
+  // Source and relation-type dropdowns come from /api/search/filters
+  // (DEC-031); with no values yet the select is disabled and says so.
+  const sourceSelect = $("search-source-select");
+  sourceSelect.innerHTML = "";
+  const sources = (searchFilterValues && searchFilterValues.sources) || [];
+  const allSources = document.createElement("option");
+  allSources.value = "";
+  allSources.textContent = sources.length === 0
+    ? t("search_no_sources") : t("search_all_sources");
+  sourceSelect.appendChild(allSources);
+  for (const source of sources) {
+    const option = document.createElement("option");
+    option.value = source;
+    option.textContent = source === "." ? t("search_root_source") : source;
+    sourceSelect.appendChild(option);
+  }
+  sourceSelect.value = searchSource;
+  if (sourceSelect.value !== searchSource) searchSource = sourceSelect.value;
+  sourceSelect.disabled = sources.length === 0;
+  const relationSelect = $("search-relation-select");
+  relationSelect.innerHTML = "";
+  const relationTypes =
+    (searchFilterValues && searchFilterValues.relation_types) || [];
+  const allRelations = document.createElement("option");
+  allRelations.value = "";
+  allRelations.textContent = relationTypes.length === 0
+    ? t("search_no_relations") : t("search_all_relations");
+  relationSelect.appendChild(allRelations);
+  for (const predicate of relationTypes) {
+    const option = document.createElement("option");
+    option.value = predicate;
+    option.textContent = predicate;
+    relationSelect.appendChild(option);
+  }
+  relationSelect.value = searchRelation;
+  if (relationSelect.value !== searchRelation) searchRelation = relationSelect.value;
+  relationSelect.disabled = relationTypes.length === 0;
+  const reviewSelect = $("search-review-select");
+  reviewSelect.innerHTML = "";
+  for (const review of ["", "pending", "none"]) {
+    const option = document.createElement("option");
+    option.value = review;
+    option.textContent = t(review === "" ? "search_review_all"
+      : review === "pending" ? "search_review_pending" : "search_review_none");
+    reviewSelect.appendChild(option);
+  }
+  reviewSelect.value = searchReview;
 }
 $("search-mode-select").addEventListener("change", (event) => {
   searchMode = event.target.value;
@@ -1567,6 +1688,24 @@ $("search-entity-select").addEventListener("change", (event) => {
 });
 $("search-motif-select").addEventListener("change", (event) => {
   searchMotifId = event.target.value;
+  if ($("search-input").value.trim()) act(runSearch);
+});
+$("search-source-select").addEventListener("change", (event) => {
+  searchSource = event.target.value;
+  if ($("search-input").value.trim()) act(runSearch);
+});
+$("search-relation-select").addEventListener("change", (event) => {
+  searchRelation = event.target.value;
+  if ($("search-input").value.trim()) act(runSearch);
+});
+$("search-review-select").addEventListener("change", (event) => {
+  searchReview = event.target.value;
+  if ($("search-input").value.trim()) act(runSearch);
+});
+$("search-modified-from").addEventListener("change", () => {
+  if ($("search-input").value.trim()) act(runSearch);
+});
+$("search-modified-to").addEventListener("change", () => {
   if ($("search-input").value.trim()) act(runSearch);
 });
 $("search-button").addEventListener("click", () => act(runSearch));
@@ -2671,6 +2810,12 @@ async function loadEntities() {
   acceptedEntitiesAnswer = await api("GET", "/api/entities");
   motifsAnswer = await api("GET", "/api/motif-candidates");
   acceptedMotifsAnswer = await api("GET", "/api/motifs");
+  try {
+    searchFilterValues = await api("GET", "/api/search/filters");
+  } catch (error) {
+    if (error.code !== "no_vault") throw error;
+    searchFilterValues = null;
+  }
   if (expandedEntityId) {
     entityDetailAnswer = await api("GET", "/api/entities/" + expandedEntityId);
   }

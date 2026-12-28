@@ -223,6 +223,26 @@ pub struct EntityPresenceRecord {
     pub mention_count: usize,
 }
 
+/// An accepted relation present in one live document's active
+/// revision (DEC-031): the relation-type search filter and annotation
+/// read this, fresh, so evidence naming an older revision neither
+/// includes nor annotates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationPresenceRecord {
+    /// The relation.
+    pub relation_id: RelationId,
+    /// Subject name, in source form.
+    pub subject_name: String,
+    /// The predicate the author accepted (the relation type).
+    pub predicate: String,
+    /// Object name, in source form.
+    pub object_name: String,
+    /// The document the evidence sits in.
+    pub document_id: DocumentId,
+    /// Evidence fragments in that document's active revision.
+    pub evidence_count: usize,
+}
+
 /// An accepted relation with its evidence count.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelationRecord {
@@ -857,6 +877,48 @@ impl Store {
                 kind: kind_from(&kind)?,
                 document_id: doc_from(&document)?,
                 mention_count: usize::try_from(mentions).unwrap_or(0),
+            });
+        }
+        Ok(records)
+    }
+
+    /// Every accepted relation's presence in live documents' active
+    /// revisions (DEC-031), predicate order. Evidence naming a
+    /// superseded revision, or a tombstoned document, is stale and
+    /// does not appear.
+    pub fn relation_presence(&self) -> Result<Vec<RelationPresenceRecord>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT r.relation_id, r.subject_name, r.predicate, r.object_name,
+                    ev.document_id, COUNT(*)
+             FROM relation_evidence ev
+             JOIN relation_candidate c ON c.candidate_id = ev.candidate_id
+             JOIN relation r ON r.relation_id = c.relation_id
+             JOIN document d ON d.document_id = ev.document_id
+                  AND d.active_revision_id = ev.revision_id
+                  AND d.state = 'live'
+             GROUP BY r.relation_id, ev.document_id
+             ORDER BY r.predicate, r.subject_name, r.object_name, ev.document_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (id, subject, predicate, object, document, evidence) = row?;
+            records.push(RelationPresenceRecord {
+                relation_id: relation_from(&id)?,
+                subject_name: subject,
+                predicate,
+                object_name: object,
+                document_id: doc_from(&document)?,
+                evidence_count: usize::try_from(evidence).unwrap_or(0),
             });
         }
         Ok(records)

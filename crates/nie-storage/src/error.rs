@@ -132,6 +132,18 @@ pub enum StoreError {
     /// A motif candidate is not in the store.
     #[error("motif candidate {0} is not in the store")]
     UnknownMotifCandidate(MotifCandidateId),
+    /// No live document of the active vault sits under this source
+    /// (DEC-031: a source is a top-level folder, or `.` for the root).
+    #[error("source {0} has no live documents in this vault")]
+    UnknownSource(String),
+    /// No accepted relation carries this predicate (DEC-031: only
+    /// accepted relations are filterable by type).
+    #[error("no accepted relation has the type {0}")]
+    UnknownRelationType(String),
+    /// A search filter does not fit together (DEC-031: an inverted
+    /// modified-date range).
+    #[error("search filter refused: {0}")]
+    InvalidSearchFilter(String),
     /// The motif judgement does not fit the current records (already
     /// accepted, the same decision recorded twice, ...).
     #[error("motif judgement refused: {0}")]

@@ -10,7 +10,8 @@ use nie_storage::StoredRoot;
 use crate::app::{App, AppConfig, AppError, ScanPreview};
 use crate::jobs::{JobController, JobError, JobStatus};
 use crate::search::{
-    annotate, build_index, current_key, run, search_scope, IndexKey, SearchFilters, SearchScope,
+    annotate, build_index, current_key, live_documents, run, search_scope, source_of, IndexKey,
+    SearchFilterValues, SearchFilters, SearchScope,
 };
 use crate::semantic::{
     SearchMode, SearchOutcome, SemanticIndexReport, SemanticModelError, SemanticStatus,
@@ -384,8 +385,40 @@ impl Workspace {
             .active_vault
             .ok_or(WorkspaceError::NoActiveVault)?;
         let app = App::open(self.config.clone())?;
-        let scope = search_scope(&app, filters)?;
+        let scope = search_scope(&app, vault, filters)?;
         self.lexical(&app, vault, query, &scope)
+    }
+
+    /// The source and relation-type values the search dropdowns
+    /// offer (DEC-031): top-level folders present among the active
+    /// vault's live documents (`.` for its root) and predicates of
+    /// accepted relations, each sorted without duplicates. Read-only.
+    pub fn search_filter_values(&self) -> Result<SearchFilterValues, WorkspaceError> {
+        let vault = self
+            .lock()
+            .settings
+            .active_vault
+            .ok_or(WorkspaceError::NoActiveVault)?;
+        let app = App::open(self.config.clone())?;
+        let mut sources: Vec<String> = live_documents(&app, vault)?
+            .iter()
+            .map(|document| source_of(document.path.as_str()).to_string())
+            .collect();
+        sources.sort();
+        sources.dedup();
+        let mut relation_types: Vec<String> = app
+            .store()
+            .relations()
+            .map_err(AppError::from)?
+            .iter()
+            .map(|record| record.relation.predicate().to_string())
+            .collect();
+        relation_types.sort();
+        relation_types.dedup();
+        Ok(SearchFilterValues {
+            sources,
+            relation_types,
+        })
     }
 
     /// The lexical search over the cached derived index (DEC-017).
@@ -473,7 +506,7 @@ impl Workspace {
             });
         }
         let app = App::open(self.config.clone())?;
-        let scope = search_scope(&app, filters)?;
+        let scope = search_scope(&app, vault, filters)?;
         let embedding_model = settings.ollama.embedding_model.clone();
         let status = app.semantic_status(vault, embedding_model.as_deref())?;
         let mut model_error: Option<SemanticModelError> = None;
