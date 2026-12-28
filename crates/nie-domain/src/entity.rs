@@ -8,7 +8,7 @@
 
 use crate::{
     EntityCandidateId, EntityId, EntityLinkId, JudgementId, RelationCandidateId, RelationId,
-    ReviewState,
+    RelationLinkId, ReviewState,
 };
 
 /// Why an entity or relation record could not be built.
@@ -636,6 +636,224 @@ impl EntityJudgement {
     }
     /// What was decided.
     pub fn kind(&self) -> EntityJudgementKind {
+        self.kind
+    }
+    /// Who decided.
+    pub fn decided_by(&self) -> &str {
+        &self.decided_by
+    }
+    /// Why, when the human said.
+    pub fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
+    /// When it was decided (Unix ms).
+    pub fn created_at_ms(&self) -> i64 {
+        self.created_at_ms
+    }
+}
+
+/// What kind of relation link joins two accepted relations (DEC-032),
+/// mirroring entity links (DEC-029).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RelationLinkKind {
+    /// The two relations are one fact under variant subject,
+    /// predicate or object wordings. Both ids, triples and evidence
+    /// survive; reading (the relation-type search filter, DEC-031)
+    /// treats the merged group as one. Merge is at the record level:
+    /// it does not declare the two predicates synonyms for other
+    /// subject/object pairs.
+    Merge,
+    /// `relation_b` split off `relation_a`, which kept the original
+    /// identity; selected evidence moved to the fresh record.
+    Split,
+}
+
+impl RelationLinkKind {
+    /// Stable text for persistence.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RelationLinkKind::Merge => "merge",
+            RelationLinkKind::Split => "split",
+        }
+    }
+
+    /// Inverse of [`RelationLinkKind::as_str`].
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "merge" => Some(RelationLinkKind::Merge),
+            "split" => Some(RelationLinkKind::Split),
+            _ => None,
+        }
+    }
+}
+
+/// A merge or split link between two accepted relations, created by
+/// one judgement. Unmerging supersedes the link; it never rewrites
+/// triples or evidence (DEC-032).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationLink {
+    id: RelationLinkId,
+    relation_a: RelationId,
+    relation_b: RelationId,
+    kind: RelationLinkKind,
+    judgement_id: JudgementId,
+    superseded_by_judgement: Option<JudgementId>,
+    created_at_ms: i64,
+}
+
+impl RelationLink {
+    /// A current link created by `judgement_id`.
+    pub fn new(
+        id: RelationLinkId,
+        relation_a: RelationId,
+        relation_b: RelationId,
+        kind: RelationLinkKind,
+        judgement_id: JudgementId,
+        now_ms: i64,
+    ) -> Result<Self, EntityError> {
+        if relation_a == relation_b {
+            return Err(EntityError::SameRecord);
+        }
+        Ok(Self {
+            id,
+            relation_a,
+            relation_b,
+            kind,
+            judgement_id,
+            superseded_by_judgement: None,
+            created_at_ms: now_ms,
+        })
+    }
+
+    /// Rebuild a stored link.
+    pub fn from_stored(
+        id: RelationLinkId,
+        relation_a: RelationId,
+        relation_b: RelationId,
+        kind: RelationLinkKind,
+        judgement_id: JudgementId,
+        superseded_by_judgement: Option<JudgementId>,
+        created_at_ms: i64,
+    ) -> Self {
+        Self {
+            id,
+            relation_a,
+            relation_b,
+            kind,
+            judgement_id,
+            superseded_by_judgement,
+            created_at_ms,
+        }
+    }
+
+    /// The link's identity.
+    pub fn id(&self) -> RelationLinkId {
+        self.id
+    }
+    /// First relation (for a split: the branch that kept the original identity).
+    pub fn relation_a(&self) -> RelationId {
+        self.relation_a
+    }
+    /// Second relation (for a split: the fresh identity).
+    pub fn relation_b(&self) -> RelationId {
+        self.relation_b
+    }
+    /// Merge or split.
+    pub fn kind(&self) -> RelationLinkKind {
+        self.kind
+    }
+    /// The judgement that created it.
+    pub fn judgement_id(&self) -> JudgementId {
+        self.judgement_id
+    }
+    /// The judgement that superseded it (an unmerge), when there is one.
+    pub fn superseded_by_judgement(&self) -> Option<JudgementId> {
+        self.superseded_by_judgement
+    }
+    /// Whether a later judgement superseded this link.
+    pub fn is_superseded(&self) -> bool {
+        self.superseded_by_judgement.is_some()
+    }
+    /// When it was created (Unix ms).
+    pub fn created_at_ms(&self) -> i64 {
+        self.created_at_ms
+    }
+}
+
+/// What kind of relation decision a merge/split judgement records
+/// (DEC-032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RelationJudgementKind {
+    /// Two relations were merged (linked).
+    Merge,
+    /// A merge link was superseded.
+    Unmerge,
+    /// Selected evidence moved onto a fresh relation.
+    Split,
+}
+
+impl RelationJudgementKind {
+    /// Stable text for persistence.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RelationJudgementKind::Merge => "merge",
+            RelationJudgementKind::Unmerge => "unmerge",
+            RelationJudgementKind::Split => "split",
+        }
+    }
+
+    /// Inverse of [`RelationJudgementKind::as_str`].
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "merge" => Some(RelationJudgementKind::Merge),
+            "unmerge" => Some(RelationJudgementKind::Unmerge),
+            "split" => Some(RelationJudgementKind::Split),
+            _ => None,
+        }
+    }
+}
+
+/// One recorded human merge/unmerge/split decision about accepted
+/// relations (DEC-032): who decided, when, and why. Beside
+/// [`RelationCandidateJudgement`] in shape; candidate acceptance
+/// stays that record's job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationJudgement {
+    id: JudgementId,
+    kind: RelationJudgementKind,
+    decided_by: String,
+    reason: Option<String>,
+    created_at_ms: i64,
+}
+
+impl RelationJudgement {
+    /// Record a decision. The human must be named.
+    pub fn new(
+        id: JudgementId,
+        kind: RelationJudgementKind,
+        decided_by: impl Into<String>,
+        reason: Option<String>,
+        now_ms: i64,
+    ) -> Result<Self, EntityError> {
+        let decided_by = decided_by.into();
+        if decided_by.trim().is_empty() {
+            return Err(EntityError::AnonymousJudgement);
+        }
+        Ok(Self {
+            id,
+            kind,
+            decided_by,
+            reason,
+            created_at_ms: now_ms,
+        })
+    }
+
+    /// The judgement's identity.
+    pub fn id(&self) -> JudgementId {
+        self.id
+    }
+    /// What was decided.
+    pub fn kind(&self) -> RelationJudgementKind {
         self.kind
     }
     /// Who decided.

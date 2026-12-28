@@ -34,7 +34,8 @@ use nie_domain::{
     BlockId, BlockKind, CandidateDecision, DecodedSource, DocumentId, DocumentLifecycle, Entity,
     EntityCandidateId, EntityId, EntityJudgement, EntityJudgementKind, EntityKind, EntityLink,
     EntityLinkId, EntityLinkKind, MentionId, ProposalSource, Relation, RelationCandidateId,
-    ReviewState, RevisionId, SourceRootId,
+    RelationEvidenceId, RelationId, RelationJudgement, RelationJudgementKind, RelationLink,
+    RelationLinkId, RelationLinkKind, ReviewState, RevisionId, SourceRootId,
 };
 use nie_ollama::{generate, OllamaError, Timeouts};
 use nie_storage::{
@@ -102,6 +103,49 @@ pub struct EntityDetail {
     pub links: Vec<EntityLinkDetail>,
     /// The judgements behind those links and their unmerges.
     pub judgements: Vec<EntityJudgement>,
+}
+
+/// One relation merge or split link with the other relation named
+/// (DEC-032).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationLinkDetail {
+    /// The link itself, superseded or not.
+    pub link: RelationLink,
+    /// The relation at the other end.
+    pub other_relation_id: RelationId,
+    /// Its subject name.
+    pub other_subject: String,
+    /// Its accepted predicate.
+    pub other_predicate: String,
+    /// Its object name.
+    pub other_object: String,
+}
+
+/// Everything the page shows for one accepted relation (DEC-032):
+/// the evidence it currently owns, its merge/split links, the
+/// merge/unmerge/split judgements that touched those links, and —
+/// when the subject or object name is an accepted entity merged
+/// with others (DEC-029) — those partners' labels, so the author
+/// sees the name is one of a merged group. The triple itself is
+/// never rewritten to a partner's name: annotation and detail name
+/// the relation as accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationDetail {
+    /// The relation itself.
+    pub relation: Relation,
+    /// Evidence fragments it currently owns.
+    pub evidence_count: usize,
+    /// Those fragments with exact evidence, oldest first.
+    pub evidence: Vec<MentionRecord>,
+    /// All links touching the relation, current and superseded.
+    pub links: Vec<RelationLinkDetail>,
+    /// The judgements behind those links and their unmerges.
+    pub judgements: Vec<RelationJudgement>,
+    /// Labels of entities merged with the subject's entity, when
+    /// the subject name is an accepted entity in a merge group.
+    pub subject_merged_with: Vec<String>,
+    /// The same for the object name.
+    pub object_merged_with: Vec<String>,
 }
 
 /// What one extraction run did.
@@ -1145,6 +1189,233 @@ impl App {
             label,
             &normalized,
             kind,
+            &link,
+            &record,
+            candidate_judgement_id,
+            moved,
+            now_ms,
+        )?;
+        Ok((branch, link))
+    }
+
+    /// Relation merge/split links; superseded ones only when asked.
+    pub fn relation_links(&self, include_superseded: bool) -> Result<Vec<RelationLink>, AppError> {
+        Ok(self.store().relation_links(include_superseded)?)
+    }
+
+    /// One accepted relation in full (DEC-032), or `None` when it
+    /// does not exist.
+    pub fn relation_detail(
+        &self,
+        relation: RelationId,
+    ) -> Result<Option<RelationDetail>, AppError> {
+        let records = self.store().relations()?;
+        let Some(record) = records
+            .iter()
+            .find(|record| record.relation.id() == relation)
+        else {
+            return Ok(None);
+        };
+        let triples: std::collections::HashMap<RelationId, (String, String, String)> = records
+            .iter()
+            .map(|record| {
+                (
+                    record.relation.id(),
+                    (
+                        record.relation.subject().to_string(),
+                        record.relation.predicate().to_string(),
+                        record.relation.object().to_string(),
+                    ),
+                )
+            })
+            .collect();
+        let mut judgement_ids = std::collections::HashSet::new();
+        let mut links = Vec::new();
+        for link in self.store().relation_links(true)? {
+            let other = if link.relation_a() == relation {
+                link.relation_b()
+            } else if link.relation_b() == relation {
+                link.relation_a()
+            } else {
+                continue;
+            };
+            judgement_ids.insert(link.judgement_id());
+            if let Some(superseding) = link.superseded_by_judgement() {
+                judgement_ids.insert(superseding);
+            }
+            let (other_subject, other_predicate, other_object) =
+                triples.get(&other).cloned().unwrap_or_default();
+            links.push(RelationLinkDetail {
+                link,
+                other_relation_id: other,
+                other_subject,
+                other_predicate,
+                other_object,
+            });
+        }
+        let judgements = self
+            .store()
+            .relation_judgements()?
+            .into_iter()
+            .filter(|judgement| judgement_ids.contains(&judgement.id()))
+            .collect();
+        // Subject/object names follow entity merge groups for
+        // display only (DEC-032): when the name is an accepted
+        // entity merged with others, name the partners. The triple
+        // and search annotation keep the accepted wording.
+        let entities = self.store().entities()?;
+        let entity_links = self.store().entity_links(false)?;
+        let partners_of = |name: &str| -> Vec<String> {
+            let key = name_key(name);
+            let Some(entity) = entities.iter().find(|record| record.normalized_name == key) else {
+                return Vec::new();
+            };
+            let mut group: std::collections::BTreeSet<EntityId> =
+                [entity.entity.id()].into_iter().collect();
+            loop {
+                let before = group.len();
+                for link in entity_links
+                    .iter()
+                    .filter(|link| link.kind() == EntityLinkKind::Merge)
+                {
+                    if group.contains(&link.entity_a()) {
+                        group.insert(link.entity_b());
+                    }
+                    if group.contains(&link.entity_b()) {
+                        group.insert(link.entity_a());
+                    }
+                }
+                if group.len() == before {
+                    break;
+                }
+            }
+            let mut labels: Vec<String> = entities
+                .iter()
+                .filter(|record| {
+                    group.contains(&record.entity.id()) && record.entity.id() != entity.entity.id()
+                })
+                .map(|record| record.entity.label().to_string())
+                .collect();
+            labels.sort();
+            labels.dedup();
+            labels
+        };
+        Ok(Some(RelationDetail {
+            subject_merged_with: partners_of(record.relation.subject()),
+            object_merged_with: partners_of(record.relation.object()),
+            relation: record.relation.clone(),
+            evidence_count: record.evidence_count,
+            evidence: self.store().relation_evidence(relation)?,
+            links,
+            judgements,
+        }))
+    }
+
+    /// Merge two accepted relations by a recorded judgement
+    /// (DEC-032): both records keep their triples and evidence; the
+    /// relation-type search filter reads through the merged group.
+    /// Merge is at the record level — the predicates do not become
+    /// synonyms for other subject/object pairs.
+    pub fn merge_relations(
+        &mut self,
+        a: RelationId,
+        b: RelationId,
+        judgement: &HumanJudgement,
+    ) -> Result<RelationLink, AppError> {
+        let now_ms = self.now_ms();
+        let record = RelationJudgement::new(
+            self.ids().judgement_id(),
+            RelationJudgementKind::Merge,
+            judgement.decided_by(),
+            judgement.reason().map(str::to_string),
+            now_ms,
+        )?;
+        let link = RelationLink::new(
+            self.ids().relation_link_id(),
+            a,
+            b,
+            RelationLinkKind::Merge,
+            record.id(),
+            now_ms,
+        )?;
+        self.store_mut().merge_relations(&link, &record)?;
+        Ok(link)
+    }
+
+    /// Unmerge by a recorded judgement: the link is superseded,
+    /// evidence untouched (DEC-032).
+    pub fn unmerge_relation(
+        &mut self,
+        link: RelationLinkId,
+        judgement: &HumanJudgement,
+    ) -> Result<(), AppError> {
+        let record = RelationJudgement::new(
+            self.ids().judgement_id(),
+            RelationJudgementKind::Unmerge,
+            judgement.decided_by(),
+            judgement.reason().map(str::to_string),
+            self.now_ms(),
+        )?;
+        self.store_mut().unmerge_relation(link, &record)?;
+        Ok(())
+    }
+
+    /// Split selected evidence of an accepted relation onto a fresh
+    /// accepted relation with the chosen triple, by a recorded
+    /// judgement (DEC-032). The evidence keeps its exact fragment
+    /// and provenance; the reassignment is recorded, never a silent
+    /// rewrite, and nothing is deleted.
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_relation(
+        &mut self,
+        relation: RelationId,
+        subject: &str,
+        predicate: &str,
+        object: &str,
+        moved: &[RelationEvidenceId],
+        judgement: &HumanJudgement,
+    ) -> Result<(Relation, RelationLink), AppError> {
+        let subject = subject.trim();
+        let predicate = predicate.trim();
+        let object = object.trim();
+        if subject.is_empty() || object.is_empty() {
+            return Err(nie_domain::EntityError::EmptyName.into());
+        }
+        if predicate.is_empty() {
+            return Err(nie_domain::EntityError::EmptyPredicate.into());
+        }
+        let (subject_normalized, predicate_normalized, object_normalized) =
+            (name_key(subject), name_key(predicate), name_key(object));
+        if subject_normalized.is_empty()
+            || predicate_normalized.is_empty()
+            || object_normalized.is_empty()
+        {
+            return Err(nie_domain::EntityError::EmptyName.into());
+        }
+        let now_ms = self.now_ms();
+        let record = RelationJudgement::new(
+            self.ids().judgement_id(),
+            RelationJudgementKind::Split,
+            judgement.decided_by(),
+            judgement.reason().map(str::to_string),
+            now_ms,
+        )?;
+        let link = RelationLink::new(
+            self.ids().relation_link_id(),
+            relation,
+            self.ids().relation_id(),
+            RelationLinkKind::Split,
+            record.id(),
+            now_ms,
+        )?;
+        let candidate_judgement_id = self.ids().judgement_id();
+        let branch = self.store_mut().split_relation(
+            subject,
+            &subject_normalized,
+            predicate,
+            &predicate_normalized,
+            object,
+            &object_normalized,
             &link,
             &record,
             candidate_judgement_id,

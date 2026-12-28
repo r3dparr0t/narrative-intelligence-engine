@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use nie_domain::{
     BlockKind, DecodedSource, DocumentId, DocumentLifecycle, EntityId, EntityLinkKind,
-    MembershipRole, MembershipTarget, MotifId, MotifLinkKind, RevisionId, RevisionStatus,
-    SourceRootId, StoryId, StoryLinkKind,
+    MembershipRole, MembershipTarget, MotifId, MotifLinkKind, RelationId, RelationLinkKind,
+    RevisionId, RevisionStatus, SourceRootId, StoryId, StoryLinkKind,
 };
 use nie_search::{
     HitEntity, HitMotif, HitRelation, HitStory, InvertedIndex, SearchBackend, SearchDocument,
@@ -268,6 +268,83 @@ fn motif_merge_closure(app: &App, motif: MotifId) -> Result<BTreeSet<MotifId>, A
     }
 }
 
+/// The relations a relation-type filter covers (DEC-032): every
+/// accepted relation carrying the predicate, plus everything joined
+/// to any of them by current merge links, transitively. Merge is at
+/// the record level, so a predicate spelling does not become a
+/// synonym for other subject/object pairs — only the merged
+/// records' documents join the filter.
+fn relation_merge_closure(
+    app: &App,
+    seeds: BTreeSet<RelationId>,
+) -> Result<BTreeSet<RelationId>, AppError> {
+    let links = app.store().relation_links(false)?;
+    let mut closure = seeds;
+    loop {
+        let before = closure.len();
+        for link in links
+            .iter()
+            .filter(|link| link.kind() == RelationLinkKind::Merge)
+        {
+            if closure.contains(&link.relation_a()) {
+                closure.insert(link.relation_b());
+            }
+            if closure.contains(&link.relation_b()) {
+                closure.insert(link.relation_a());
+            }
+        }
+        if closure.len() == before {
+            return Ok(closure);
+        }
+    }
+}
+
+/// One relation-type dropdown value (DEC-032): an accepted
+/// predicate, and the other predicates merged with it through
+/// relation merge links, so the page can name them together
+/// («ساکن است در = زندگی می‌کند در») like merged entities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationTypeGroup {
+    /// The accepted predicate this value filters by.
+    pub predicate: String,
+    /// Other predicates in its merge group, sorted.
+    pub merged_with: Vec<String>,
+}
+
+/// The relation-type dropdown values with their merge groups
+/// (DEC-031, DEC-032), predicate order.
+pub(crate) fn relation_type_groups(app: &App) -> Result<Vec<RelationTypeGroup>, AppError> {
+    let relations = app.store().relations()?;
+    let mut predicates: Vec<String> = relations
+        .iter()
+        .map(|record| record.relation.predicate().to_string())
+        .collect();
+    predicates.sort();
+    predicates.dedup();
+    let mut groups = Vec::new();
+    for predicate in predicates {
+        let seeds: BTreeSet<RelationId> = relations
+            .iter()
+            .filter(|record| record.relation.predicate() == predicate)
+            .map(|record| record.relation.id())
+            .collect();
+        let closure = relation_merge_closure(app, seeds)?;
+        let mut merged_with: Vec<String> = relations
+            .iter()
+            .filter(|record| closure.contains(&record.relation.id()))
+            .map(|record| record.relation.predicate().to_string())
+            .filter(|other| other != &predicate)
+            .collect();
+        merged_with.sort();
+        merged_with.dedup();
+        groups.push(RelationTypeGroup {
+            predicate,
+            merged_with,
+        });
+    }
+    Ok(groups)
+}
+
 /// Whether a document still awaits a human judgement (DEC-031): an
 /// unreviewed or needs-more-evidence candidate in any queue —
 /// continuity, story membership, entity, relation, motif — names it.
@@ -319,6 +396,9 @@ pub struct SearchFilterValues {
     pub sources: Vec<String>,
     /// Predicates of accepted relations (the relation types).
     pub relation_types: Vec<String>,
+    /// The same predicates with the predicates merged with them
+    /// (DEC-032), for naming merged types together in the dropdown.
+    pub relation_type_groups: Vec<RelationTypeGroup>,
 }
 
 /// The filters one search can carry (DEC-021, DEC-027, DEC-031).
@@ -342,7 +422,8 @@ pub struct SearchFilters {
     /// active vault, or `.` for notes at its root.
     pub source: Option<String>,
     /// Restrict to documents where an accepted relation with this
-    /// exact predicate is evidenced in the active revision (DEC-031).
+    /// exact predicate — or a relation merged with one carrying it
+    /// (DEC-032) — is evidenced in the active revision (DEC-031).
     pub relation_type: Option<String>,
     /// Restrict to documents whose source file was last modified at
     /// or after this instant (Unix ms, DEC-031). A document with no
@@ -374,7 +455,7 @@ pub(crate) struct SearchScope {
     pending_review: BTreeSet<DocumentId>,
     entity_filter: Option<BTreeSet<EntityId>>,
     motif_filter: Option<BTreeSet<MotifId>>,
-    relation_filter: Option<String>,
+    relation_filter: Option<BTreeSet<RelationId>>,
 }
 
 /// Resolve the filters against current memberships and accepted
@@ -486,22 +567,30 @@ pub(crate) fn search_scope(
     // Relation presence is read even unfiltered: hits are annotated
     // either way (DEC-031).
     let relation_presence = app.store().relation_presence()?;
+    let mut relation_group = None;
     if let Some(predicate) = &filters.relation_type {
-        if !app
+        let seeds: BTreeSet<RelationId> = app
             .store()
             .relations()?
             .iter()
-            .any(|record| record.relation.predicate() == predicate)
-        {
+            .filter(|record| record.relation.predicate() == predicate)
+            .map(|record| record.relation.id())
+            .collect();
+        if seeds.is_empty() {
             return Err(StoreError::UnknownRelationType(predicate.clone()).into());
         }
+        // Merged relations filter as one group (DEC-032), like
+        // merged entities; annotation still names the relation
+        // actually evidenced in the document.
+        let group = relation_merge_closure(app, seeds)?;
         restrict(
             relation_presence
                 .iter()
-                .filter(|presence| &presence.predicate == predicate)
+                .filter(|presence| group.contains(&presence.relation_id))
                 .map(|presence| presence.document_id)
                 .collect(),
         );
+        relation_group = Some(group);
     }
     // Pending review is read even unfiltered: hits say whether a
     // judgement is still owed on them (DEC-031).
@@ -607,7 +696,7 @@ pub(crate) fn search_scope(
         pending_review,
         entity_filter: entity_group,
         motif_filter: motif_group,
-        relation_filter: filters.relation_type.clone(),
+        relation_filter: relation_group,
     })
 }
 
@@ -679,7 +768,7 @@ pub(crate) fn annotate(results: &mut SearchResults, scope: &SearchScope) {
                     scope
                         .relation_filter
                         .as_ref()
-                        .is_some_and(|predicate| &relation.predicate == predicate)
+                        .is_some_and(|group| group.contains(&relation.relation_id))
                 };
                 filtered(b)
                     .cmp(&filtered(a))

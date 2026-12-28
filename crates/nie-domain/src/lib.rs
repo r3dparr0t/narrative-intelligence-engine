@@ -42,14 +42,16 @@ pub use continuity::{
 pub use entity::{
     CandidateDecision, Entity, EntityCandidateJudgement, EntityError, EntityJudgement,
     EntityJudgementKind, EntityKind, EntityLink, EntityLinkKind, ProposalSource, Relation,
-    RelationCandidateJudgement,
+    RelationCandidateJudgement, RelationJudgement, RelationJudgementKind, RelationLink,
+    RelationLinkKind,
 };
 pub use evidence::{EvidenceError, EvidenceFragments};
 pub use hash::{ContentHash, ContentHasher, HashAlgo};
 pub use ids::{
     BlockId, DocumentId, EntityCandidateId, EntityId, EntityLinkId, HypothesisId, JudgementId,
     MembershipCandidateId, MembershipId, MentionId, MotifCandidateId, MotifId, MotifLinkId,
-    OccurrenceId, RelationCandidateId, RelationId, RevisionId, SourceRootId, StoryId, StoryLinkId,
+    OccurrenceId, RelationCandidateId, RelationEvidenceId, RelationId, RelationLinkId, RevisionId,
+    SourceRootId, StoryId, StoryLinkId,
 };
 pub use motif::{
     Motif, MotifCandidateJudgement, MotifJudgement, MotifJudgementKind, MotifLink, MotifLinkKind,

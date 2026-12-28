@@ -113,6 +113,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/entities/:id/unmerge", post(post_entity_unmerge))
         .route("/api/entities/:id/split", post(post_entity_split))
         .route("/api/relations", get(get_relations))
+        .route("/api/relations/:id", get(get_relation_detail))
+        .route("/api/relations/:id/merge", post(post_relation_merge))
+        .route("/api/relations/:id/unmerge", post(post_relation_unmerge))
+        .route("/api/relations/:id/split", post(post_relation_split))
         .route("/api/motif-candidates", get(get_motif_candidates))
         .route(
             "/api/motif-candidates/:id/accept",
@@ -760,6 +764,10 @@ async fn get_search_filters(State(app): State<AppState>) -> Result<Json<Value>, 
     Ok(Json(json!({
         "sources": values.sources,
         "relation_types": values.relation_types,
+        "relation_type_groups": values.relation_type_groups.iter().map(|group| json!({
+            "predicate": group.predicate,
+            "merged_with": group.merged_with,
+        })).collect::<Vec<_>>(),
     })))
 }
 
@@ -1647,6 +1655,7 @@ async fn get_entities(State(app): State<AppState>) -> Result<Json<Value>, ApiErr
 
 async fn get_relations(State(app): State<AppState>) -> Result<Json<Value>, ApiError> {
     let relations = app.workspace().relations()?;
+    let links = app.workspace().relation_links(false)?;
     Ok(Json(json!({
         "relations": relations.iter().map(|record| json!({
             "id": record.relation.id().as_uuid().to_string(),
@@ -1654,6 +1663,18 @@ async fn get_relations(State(app): State<AppState>) -> Result<Json<Value>, ApiEr
             "predicate": record.relation.predicate(),
             "object": record.relation.object(),
             "evidence_count": record.evidence_count,
+            "merged_with": links.iter()
+                .filter(|link| link.kind() == nie_app::RelationLinkKind::Merge)
+                .filter_map(|link| {
+                    if link.relation_a() == record.relation.id() {
+                        Some(link.relation_b().as_uuid().to_string())
+                    } else if link.relation_b() == record.relation.id() {
+                        Some(link.relation_a().as_uuid().to_string())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>(),
             "created_at_ms": record.created_at_ms,
         })).collect::<Vec<_>>(),
     })))
@@ -2280,5 +2301,179 @@ async fn post_motif_split(
             "label": branch.label(),
         },
         "link": motif_link_json(&link),
+    })))
+}
+
+// ---- handlers: relation merge/split (DEC-032) ------------------------------------------
+//
+// Accepted relations merge by a recorded judgement and the
+// relation-type filter reads through the group; split moves
+// selected evidence onto a fresh accepted relation. Nothing is
+// deleted. The judgement convention is the story one; writes are
+// locked while a job or model run is busy, reads answer any time.
+
+fn relation_id_from(text: &str) -> Result<nie_app::RelationId, ApiError> {
+    nie_app::RelationId::parse(text).ok_or_else(|| ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid",
+        message: format!("`{text}` is not a relation id"),
+        field: Some("relation_id"),
+    })
+}
+
+fn relation_link_json(link: &nie_app::RelationLink) -> Value {
+    json!({
+        "id": link.id().as_uuid().to_string(),
+        "relation_a": link.relation_a().as_uuid().to_string(),
+        "relation_b": link.relation_b().as_uuid().to_string(),
+        "kind": link.kind().as_str(),
+        "superseded": link.is_superseded(),
+    })
+}
+
+async fn get_relation_detail(
+    State(app): State<AppState>,
+    axum::extract::Path(relation_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let relation = relation_id_from(&relation_id)?;
+    let detail = app.workspace().relation_detail(relation)?.ok_or_else(|| {
+        ApiError::new(StatusCode::NOT_FOUND, "unknown_relation", "unknown relation")
+    })?;
+    Ok(Json(json!({
+        "relation": {
+            "id": detail.relation.id().as_uuid().to_string(),
+            "subject": detail.relation.subject(),
+            "predicate": detail.relation.predicate(),
+            "object": detail.relation.object(),
+            "evidence_count": detail.evidence_count,
+            "evidence": detail.evidence.iter().map(mention_json).collect::<Vec<_>>(),
+            "subject_merged_with": detail.subject_merged_with,
+            "object_merged_with": detail.object_merged_with,
+            "links": detail.links.iter().map(|found| {
+                let mut value = relation_link_json(&found.link);
+                value["other_relation_id"] =
+                    json!(found.other_relation_id.as_uuid().to_string());
+                value["other_subject"] = json!(found.other_subject);
+                value["other_predicate"] = json!(found.other_predicate);
+                value["other_object"] = json!(found.other_object);
+                value
+            }).collect::<Vec<_>>(),
+            "judgements": detail.judgements.iter().map(|judgement| json!({
+                "id": judgement.id().as_uuid().to_string(),
+                "kind": judgement.kind().as_str(),
+                "decided_by": judgement.decided_by(),
+                "reason": judgement.reason(),
+                "created_at_ms": judgement.created_at_ms(),
+            })).collect::<Vec<_>>(),
+        },
+    })))
+}
+
+async fn post_relation_merge(
+    State(app): State<AppState>,
+    axum::extract::Path(relation_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let relation = relation_id_from(&relation_id)?;
+    let map = object(body)?;
+    let other = match map.get("other_relation_id") {
+        Some(Value::String(text)) => nie_app::RelationId::parse(text).ok_or_else(|| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!("`{text}` is not a relation id"),
+            field: Some("other_relation_id"),
+        })?,
+        Some(_) => return Err(ApiError::bad_request("`other_relation_id` must be text")),
+        None => return Err(ApiError::bad_request("`other_relation_id` is missing")),
+    };
+    let judgement = judgement_from(&map)?;
+    let link = app.workspace().merge_relations(relation, other, &judgement)?;
+    Ok(Json(json!({ "link": relation_link_json(&link) })))
+}
+
+async fn post_relation_unmerge(
+    State(app): State<AppState>,
+    axum::extract::Path(relation_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let _relation = relation_id_from(&relation_id)?;
+    let map = object(body)?;
+    let link = match map.get("link_id") {
+        Some(Value::String(text)) => {
+            nie_app::RelationLinkId::parse(text).ok_or_else(|| ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: format!("`{text}` is not a relation link id"),
+                field: Some("link_id"),
+            })?
+        }
+        Some(_) => return Err(ApiError::bad_request("`link_id` must be text")),
+        None => return Err(ApiError::bad_request("`link_id` is missing")),
+    };
+    let judgement = judgement_from(&map)?;
+    app.workspace().unmerge_relation(link, &judgement)?;
+    Ok(Json(json!({ "unmerged": link.as_uuid().to_string() })))
+}
+
+async fn post_relation_split(
+    State(app): State<AppState>,
+    axum::extract::Path(relation_id): axum::extract::Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let relation = relation_id_from(&relation_id)?;
+    let map = object(body)?;
+    let text_field = |field: &'static str| -> Result<String, ApiError> {
+        match map.get(field) {
+            Some(Value::String(text)) if !text.trim().is_empty() => Ok(text.clone()),
+            Some(Value::String(_)) => Err(ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: format!("the {field} must not be empty"),
+                field: Some(field),
+            }),
+            Some(_) => Err(ApiError::bad_request(format!("`{field}` must be text"))),
+            None => Err(ApiError::bad_request(format!("`{field}` is missing"))),
+        }
+    };
+    let subject = text_field("subject")?;
+    let predicate = text_field("predicate")?;
+    let object_name = text_field("object")?;
+    let moved = match map.get("evidence_ids") {
+        Some(Value::Array(items)) => {
+            let mut moved = Vec::new();
+            for item in items {
+                let Some(id) = item.as_i64().and_then(nie_app::RelationEvidenceId::from_stored)
+                else {
+                    return Err(ApiError {
+                        status: StatusCode::BAD_REQUEST,
+                        code: "invalid",
+                        message: "`evidence_ids` must be evidence numbers".to_string(),
+                        field: Some("evidence_ids"),
+                    });
+                };
+                moved.push(id);
+            }
+            moved
+        }
+        Some(_) => return Err(ApiError::bad_request("`evidence_ids` must be a list")),
+        None => return Err(ApiError::bad_request("`evidence_ids` is missing")),
+    };
+    let judgement = judgement_from(&map)?;
+    let (branch, link) = app.workspace().split_relation(
+        relation,
+        &subject,
+        &predicate,
+        &object_name,
+        &moved,
+        &judgement,
+    )?;
+    Ok(Json(json!({
+        "relation": {
+            "id": branch.id().as_uuid().to_string(),
+            "subject": branch.subject(),
+            "predicate": branch.predicate(),
+            "object": branch.object(),
+        },
+        "link": relation_link_json(&link),
     })))
 }

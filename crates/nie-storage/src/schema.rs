@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::StoreError;
 
 /// The schema version this build writes and understands (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// Version 1. Strict tables, foreign keys on, one live document per path, one revision per
 /// (document, hash). Blobs live outside the database, named by `content_hash`.
@@ -430,6 +430,13 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
         // with every row copied like v8.
         rebuild(connection, V9, 9)?;
     }
+    if found < 10 {
+        // Relation merge/split (DEC-032): link, judgement and
+        // evidence-assignment tables, plus the relation candidate
+        // source CHECK widened for split-created candidates, rebuilt
+        // with every row copied like v9.
+        rebuild(connection, V10, 10)?;
+    }
     Ok(())
 }
 
@@ -691,4 +698,80 @@ CREATE TABLE motif_occurrence_assignment (
 ) STRICT;
 CREATE INDEX motif_occurrence_assignment_occurrence
     ON motif_occurrence_assignment (occurrence_id, assignment_id);
+";
+
+/// Version 10. Relation merge/split (DEC-032): merge links two
+/// accepted relations without destroying either (the DEC-029
+/// pattern); split moves selected evidence onto a fresh accepted
+/// relation. Evidence rows are never rewritten or deleted: a split
+/// records an assignment row naming the evidence, its new owner and
+/// the judgement, superseding any earlier assignment — the evidence
+/// keeps its candidate, span and provenance, and its current owner
+/// is the latest non-superseded assignment, else its candidate's
+/// accepted relation. The split also creates (or adopts) an accepted
+/// candidate for the new triple, source `split`, so later extraction
+/// absorbs into the new record under the existing resurface rules
+/// instead of re-proposing it; the relation candidate table is
+/// rebuilt with that source in its CHECK, every row copied.
+const V10: &str = "
+CREATE TABLE relation_candidate_v10 (
+    candidate_id         INTEGER PRIMARY KEY,
+    subject_name         TEXT NOT NULL,
+    subject_normalized   TEXT NOT NULL,
+    predicate            TEXT NOT NULL,
+    predicate_normalized TEXT NOT NULL,
+    object_name          TEXT NOT NULL,
+    object_normalized    TEXT NOT NULL,
+    source               TEXT NOT NULL CHECK (source IN
+                             ('wikilink', 'frontmatter', 'model', 'split')),
+    model_name           TEXT,
+    review_state         TEXT NOT NULL CHECK (review_state IN
+                             ('unreviewed', 'accepted', 'rejected', 'needs_more_evidence')),
+    relation_id          TEXT REFERENCES relation (relation_id),
+    created_at           INTEGER NOT NULL,
+    UNIQUE (subject_normalized, predicate_normalized, object_normalized),
+    CHECK ((review_state = 'accepted') = (relation_id IS NOT NULL))
+) STRICT;
+INSERT INTO relation_candidate_v10
+    (candidate_id, subject_name, subject_normalized, predicate,
+     predicate_normalized, object_name, object_normalized, source,
+     model_name, review_state, relation_id, created_at)
+    SELECT candidate_id, subject_name, subject_normalized, predicate,
+           predicate_normalized, object_name, object_normalized, source,
+           model_name, review_state, relation_id, created_at
+    FROM relation_candidate;
+DROP TABLE relation_candidate;
+ALTER TABLE relation_candidate_v10 RENAME TO relation_candidate;
+CREATE INDEX relation_candidate_state ON relation_candidate (review_state, candidate_id);
+
+CREATE TABLE relation_judgement (
+    judgement_id TEXT PRIMARY KEY,
+    kind         TEXT NOT NULL CHECK (kind IN ('merge', 'unmerge', 'split')),
+    decided_by   TEXT NOT NULL,
+    reason       TEXT,
+    created_at   INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE relation_link (
+    link_id                 TEXT PRIMARY KEY,
+    relation_a              TEXT NOT NULL REFERENCES relation (relation_id),
+    relation_b              TEXT NOT NULL REFERENCES relation (relation_id),
+    kind                    TEXT NOT NULL CHECK (kind IN ('merge', 'split')),
+    judgement_id            TEXT NOT NULL REFERENCES relation_judgement (judgement_id),
+    superseded_by_judgement TEXT REFERENCES relation_judgement (judgement_id),
+    created_at              INTEGER NOT NULL,
+    CHECK (relation_a != relation_b)
+) STRICT;
+CREATE INDEX relation_link_relations ON relation_link (relation_a, relation_b);
+
+CREATE TABLE relation_evidence_assignment (
+    assignment_id           INTEGER PRIMARY KEY,
+    evidence_id             INTEGER NOT NULL REFERENCES relation_evidence (evidence_id),
+    relation_id             TEXT NOT NULL REFERENCES relation (relation_id),
+    judgement_id            TEXT NOT NULL REFERENCES relation_judgement (judgement_id),
+    superseded_by_judgement TEXT REFERENCES relation_judgement (judgement_id),
+    created_at              INTEGER NOT NULL
+) STRICT;
+CREATE INDEX relation_evidence_assignment_evidence
+    ON relation_evidence_assignment (evidence_id, assignment_id);
 ";

@@ -2670,3 +2670,292 @@ async fn search_filters_by_source_date_and_review_state() {
         }
     }
 }
+
+// ---- relation merge/split API (DEC-032) ------------------------------------------------
+
+#[tokio::test]
+async fn relations_merge_unmerge_split_by_judgement() {
+    let fx = Fx::new();
+    let vault = fx.base.join("vault-relation-merge");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(vault.join("a.md"), "کتاب ایرج در تهران زندگی می‌کرد.\n").unwrap();
+    fs::write(vault.join("a2.md"), "کتاب ایرج در تهران زندگی می‌کرد و می‌خندید.\n").unwrap();
+    fs::write(vault.join("b.md"), "کتاب آقای ایرج در تهران ساکن بود.\n").unwrap();
+    fx.call(
+        "PUT",
+        "/api/vault",
+        Some(json!({ "path": vault.to_str().unwrap() })),
+    )
+    .await;
+    fx.call("POST", "/api/job/start", None).await;
+    assert!(fx.ws.jobs().wait_idle(Duration::from_secs(30)));
+    let inner = r#"{"entities":[],"relations":[
+        {"subject":"ایرج","predicate":"زندگی می‌کند در","object":"تهران","evidence":"ایرج در تهران زندگی می‌کرد"},
+        {"subject":"آقای ایرج","predicate":"ساکن است در","object":"تهران","evidence":"آقای ایرج در تهران ساکن بود"}
+    ]}"#;
+    let body: &'static str = Box::leak(
+        format!(
+            "{{\"response\":{},\"done\":true}}",
+            serde_json::to_string(inner).unwrap()
+        )
+        .into_boxed_str(),
+    );
+    let address = fake_ollama(body);
+    fx.ws.change_ollama_address(Some(address)).unwrap();
+    fx.ws
+        .change_ollama_model(Some("fake-model".to_string()))
+        .unwrap();
+    fx.call("POST", "/api/entities/extract", Some(json!({})))
+        .await;
+
+    let accept_relation = |subject: &'static str| {
+        let fx = &fx;
+        async move {
+            let (_, body) = fx.call("GET", "/api/relation-candidates", None).await;
+            let candidate = body["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|candidate| candidate["subject"] == subject)
+                .unwrap_or_else(|| panic!("{subject} proposed: {body}"))
+                .clone();
+            let (status, body) = fx
+                .call(
+                    "POST",
+                    &format!(
+                        "/api/relation-candidates/{}/accept",
+                        candidate["id"].as_i64().unwrap()
+                    ),
+                    Some(json!({ "decided_by": "منوچهر" })),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["relation"]["id"].as_str().unwrap().to_string()
+        }
+    };
+    let lives = accept_relation("ایرج").await;
+    let resident = accept_relation("آقای ایرج").await;
+
+    // Anonymous judgement is refused; a named merge links the relations.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/relations/{lives}/merge"),
+            Some(json!({ "other_relation_id": resident, "decided_by": "  " })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/relations/{lives}/merge"),
+            Some(json!({
+                "other_relation_id": resident,
+                "decided_by": "منوچهر",
+                "reason": "یک واقعیت است"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let link = body["link"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["link"]["kind"], "merge");
+    // Merging the same pair again is a conflict; an unknown relation
+    // is a named 404.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/relations/{resident}/merge"),
+            Some(json!({ "other_relation_id": lives, "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::CONFLICT, "relation_conflict")
+    );
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/relations/{lives}/merge"),
+            Some(json!({
+                "other_relation_id": "00000000-0000-0000-0000-000000000099",
+                "decided_by": "منوچهر"
+            })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_relation")
+    );
+
+    // The relation-type filter covers the merged group, the accepted
+    // list names the partners, and the filter values group the
+    // predicates.
+    let query = percent_encode("کتاب");
+    let predicate = percent_encode("زندگی می‌کند در");
+    let (status, body) = fx
+        .call(
+            "GET",
+            &format!("/api/search?q={query}&relation={predicate}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hits"].as_array().unwrap().len(), 3, "{body}");
+    let (_, body) = fx.call("GET", "/api/relations", None).await;
+    let lives_row = body["relations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == lives)
+        .unwrap()
+        .clone();
+    assert_eq!(lives_row["merged_with"], json!([resident]));
+    let (_, body) = fx.call("GET", "/api/search/filters", None).await;
+    let group = body["relation_type_groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["predicate"] == "زندگی می‌کند در")
+        .unwrap()
+        .clone();
+    assert_eq!(group["merged_with"], json!(["ساکن است در"]));
+
+    // Detail shows evidence with ids, the merge link and history.
+    let (status, body) = fx.call("GET", &format!("/api/relations/{lives}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let detail = &body["relation"];
+    assert_eq!(detail["subject"], "ایرج");
+    assert_eq!(detail["evidence"].as_array().unwrap().len(), 2, "{body}");
+    assert!(detail["evidence"][0]["id"].as_i64().is_some());
+    assert_eq!(detail["links"][0]["other_subject"], "آقای ایرج");
+    assert_eq!(detail["links"][0]["other_predicate"], "ساکن است در");
+    assert_eq!(detail["judgements"][0]["kind"], "merge");
+    assert_eq!(detail["judgements"][0]["decided_by"], "منوچهر");
+    let (status, body) = fx
+        .call(
+            "GET",
+            "/api/relations/00000000-0000-0000-0000-000000000099",
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_relation")
+    );
+
+    // Split-none and split-all are conflicts; splitting one fragment
+    // onto a fresh relation works.
+    let evidence_ids: Vec<i64> = detail["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|evidence| evidence["id"].as_i64().unwrap())
+        .collect();
+    for moved in [json!([]), json!(evidence_ids)] {
+        let (status, body) = fx
+            .call(
+                "POST",
+                &format!("/api/relations/{lives}/split"),
+                Some(json!({
+                    "subject": "ایرجِ جوان",
+                    "predicate": "زندگی می‌کند در",
+                    "object": "تهران",
+                    "evidence_ids": moved,
+                    "decided_by": "منوچهر"
+                })),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (StatusCode::CONFLICT, "relation_conflict"),
+            "{body}"
+        );
+    }
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/relations/{lives}/split"),
+            Some(json!({
+                "subject": "ایرجِ جوان",
+                "predicate": "زندگی می‌کند در",
+                "object": "تهران",
+                "evidence_ids": [evidence_ids[0]],
+                "decided_by": "منوچهر"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["relation"]["subject"], "ایرجِ جوان");
+    assert_eq!(body["link"]["kind"], "split");
+    let branch = body["relation"]["id"].as_str().unwrap().to_string();
+    let (_, body) = fx
+        .call("GET", &format!("/api/relations/{branch}"), None)
+        .await;
+    assert_eq!(body["relation"]["evidence"].as_array().unwrap().len(), 1);
+    assert_eq!(body["relation"]["judgements"][0]["kind"], "split");
+    // An unknown evidence row is a named 404.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/relations/{lives}/split"),
+            Some(json!({
+                "subject": "دیگری",
+                "predicate": "زندگی می‌کند در",
+                "object": "تهران",
+                "evidence_ids": [9999],
+                "decided_by": "منوچهر"
+            })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_relation_evidence")
+    );
+
+    // Unmerge narrows the filter again; twice is a conflict, and an
+    // unknown link is a named 404.
+    let (status, _) = fx
+        .call(
+            "POST",
+            &format!("/api/relations/{lives}/unmerge"),
+            Some(json!({ "link_id": link, "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = fx
+        .call(
+            "GET",
+            &format!("/api/search?q={query}&relation={predicate}"),
+            None,
+        )
+        .await;
+    assert_eq!(body["hits"].as_array().unwrap().len(), 2, "{body}");
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/relations/{lives}/unmerge"),
+            Some(json!({ "link_id": link, "decided_by": "منوچهر" })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::CONFLICT, "relation_conflict")
+    );
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/relations/{lives}/unmerge"),
+            Some(json!({
+                "link_id": "00000000-0000-0000-0000-000000000099",
+                "decided_by": "منوچهر"
+            })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_relation_link")
+    );
+}

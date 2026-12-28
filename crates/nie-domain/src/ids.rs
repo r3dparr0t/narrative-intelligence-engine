@@ -87,6 +87,10 @@ id_type!(
     /// Identity of one motif merge/split link (DEC-029). Superseded links keep theirs.
     MotifLinkId
 );
+id_type!(
+    /// Identity of one relation merge/split link (DEC-032). Superseded links keep theirs.
+    RelationLinkId
+);
 
 /// Identity of one stored parsed block. Blocks are identified by the parse that
 /// produced them: re-parsing a revision creates new blocks with new ids, and a
@@ -281,6 +285,30 @@ impl OccurrenceId {
 }
 
 impl fmt::Display for OccurrenceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Identity of one stored relation-evidence row (DEC-032): the evidence
+/// row a split selection names. Storage owns the numbering, like
+/// [`MentionId`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RelationEvidenceId(i64);
+
+impl RelationEvidenceId {
+    /// Wrap a stored evidence number; evidence numbers start at 1.
+    pub fn from_stored(number: i64) -> Option<Self> {
+        (number >= 1).then_some(Self(number))
+    }
+
+    /// The stored evidence number.
+    pub fn as_stored(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for RelationEvidenceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
     }

@@ -16,7 +16,9 @@ use nie_domain::{
     BlockId, CandidateDecision, DocumentId, Entity, EntityCandidateId, EntityCandidateJudgement,
     EntityId, EntityJudgement, EntityJudgementKind, EntityKind, EntityLink, EntityLinkId,
     EntityLinkKind, JudgementId, MentionId, ProposalSource, Relation, RelationCandidateId,
-    RelationCandidateJudgement, RelationId, ReviewState, RevisionId, VaultPath,
+    RelationCandidateJudgement, RelationEvidenceId, RelationId, RelationJudgement,
+    RelationJudgementKind, RelationLink, RelationLinkId, RelationLinkKind, ReviewState, RevisionId,
+    VaultPath,
 };
 use rusqlite::{params, OptionalExtension, Transaction};
 use uuid::Uuid;
@@ -27,6 +29,10 @@ use crate::story::{judgement_from, judgement_text, review_from, review_text};
 
 fn invalid(message: String) -> StoreError {
     StoreError::InvalidEntityOperation(message)
+}
+
+fn invalid_relation(message: String) -> StoreError {
+    StoreError::InvalidRelationOperation(message)
 }
 
 /// One exact evidence fragment with its provenance: the document and
@@ -248,7 +254,9 @@ pub struct RelationPresenceRecord {
 pub struct RelationRecord {
     /// The relation.
     pub relation: Relation,
-    /// Evidence fragments recorded for it (through its candidate).
+    /// Evidence fragments currently owned by it: through its
+    /// candidate, minus evidence a split moved away, plus evidence a
+    /// split moved onto it (DEC-032).
     pub evidence_count: usize,
     /// When it was accepted (Unix ms).
     pub created_at_ms: i64,
@@ -325,6 +333,65 @@ fn insert_entity_link(tx: &Transaction<'_>, link: &EntityLink) -> Result<(), Sto
             entity_link_text(link.id()),
             entity_text(link.entity_a()),
             entity_text(link.entity_b()),
+            link.kind().as_str(),
+            judgement_text(link.judgement_id()),
+            link.created_at_ms(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn relation_link_text(id: RelationLinkId) -> String {
+    id.as_uuid().to_string()
+}
+
+fn relation_link_from(text: &str) -> Result<RelationLinkId, StoreError> {
+    Uuid::parse_str(text)
+        .map(RelationLinkId::from_uuid)
+        .map_err(|_| corrupt(format!("`{text}` is not a relation link id")))
+}
+
+fn require_relation(tx: &Transaction<'_>, relation: RelationId) -> Result<(), StoreError> {
+    let found: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM relation WHERE relation_id = ?1",
+            [relation_text(relation)],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match found {
+        Some(_) => Ok(()),
+        None => Err(StoreError::UnknownRelation(relation)),
+    }
+}
+
+fn insert_relation_judgement(
+    tx: &Transaction<'_>,
+    judgement: &RelationJudgement,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO relation_judgement (judgement_id, kind, decided_by, reason, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            judgement_text(judgement.id()),
+            judgement.kind().as_str(),
+            judgement.decided_by(),
+            judgement.reason(),
+            judgement.created_at_ms(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_relation_link(tx: &Transaction<'_>, link: &RelationLink) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO relation_link
+             (link_id, relation_a, relation_b, kind, judgement_id, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            relation_link_text(link.id()),
+            relation_text(link.relation_a()),
+            relation_text(link.relation_b()),
             link.kind().as_str(),
             judgement_text(link.judgement_id()),
             link.created_at_ms(),
@@ -498,6 +565,45 @@ impl Store {
         let tx = self.connection.transaction()?;
         let mut counts = ProposalCounts::default();
         for proposal in proposals {
+            // An accepted relation with this exact triple absorbs the
+            // evidence (DEC-023, DEC-032): the candidate that created
+            // it may carry a different key — the predicate was edited
+            // at accept time — and a same-triple candidate may have
+            // been rejected as a duplicate. Rejection stops queueing;
+            // it does not starve an accepted record. This is also how
+            // extraction proposing either variant of a merged pair
+            // absorbs without a duplicate queue entry.
+            let accepted_candidate: Option<i64> = tx
+                .query_row(
+                    "SELECT c.candidate_id FROM relation r
+                     JOIN relation_candidate c ON c.relation_id = r.relation_id
+                     WHERE r.subject_normalized = ?1
+                       AND r.predicate_normalized = ?2
+                       AND r.object_normalized = ?3
+                     ORDER BY c.candidate_id LIMIT 1",
+                    params![
+                        proposal.subject_normalized,
+                        proposal.predicate_normalized,
+                        proposal.object_normalized,
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(candidate_id) = accepted_candidate {
+                if insert_mention(
+                    &tx,
+                    "relation_evidence",
+                    candidate_id,
+                    &proposal.evidence,
+                    now_ms,
+                )? > 0
+                {
+                    counts.mentions_added += 1;
+                } else {
+                    counts.duplicates += 1;
+                }
+                continue;
+            }
             let known: Option<(i64, String)> = tx
                 .query_row(
                     "SELECT candidate_id, review_state FROM relation_candidate
@@ -892,7 +998,10 @@ impl Store {
                     ev.document_id, COUNT(*)
              FROM relation_evidence ev
              JOIN relation_candidate c ON c.candidate_id = ev.candidate_id
-             JOIN relation r ON r.relation_id = c.relation_id
+             LEFT JOIN relation_evidence_assignment a
+               ON a.evidence_id = ev.evidence_id
+              AND a.superseded_by_judgement IS NULL
+             JOIN relation r ON r.relation_id = COALESCE(a.relation_id, c.relation_id)
              JOIN document d ON d.document_id = ev.document_id
                   AND d.active_revision_id = ev.revision_id
                   AND d.state = 'live'
@@ -931,7 +1040,10 @@ impl Store {
                     r.created_at,
                     (SELECT COUNT(*) FROM relation_evidence ev
                      JOIN relation_candidate c ON c.candidate_id = ev.candidate_id
-                     WHERE c.relation_id = r.relation_id)
+                     LEFT JOIN relation_evidence_assignment a
+                       ON a.evidence_id = ev.evidence_id
+                      AND a.superseded_by_judgement IS NULL
+                     WHERE COALESCE(a.relation_id, c.relation_id) = r.relation_id)
              FROM relation r ORDER BY r.created_at, r.rowid",
         )?;
         let rows = statement.query_map([], |row| {
@@ -1641,6 +1753,419 @@ impl Store {
                 params![
                     mention.as_stored(),
                     entity_text(branch_id),
+                    judgement_text(judgement.id()),
+                    now_ms,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(branch)
+    }
+
+    /// Evidence currently owned by an accepted relation (DEC-032):
+    /// proposed under its candidate, minus evidence a split moved
+    /// away, plus evidence a split moved onto it. Oldest first.
+    pub fn relation_evidence(
+        &self,
+        relation: RelationId,
+    ) -> Result<Vec<MentionRecord>, StoreError> {
+        self.mentions_query(
+            "SELECT ev.rowid, ev.document_id, d.current_path, ev.revision_id, ev.block_id,
+                    ev.raw_start, ev.raw_end, ev.surface_form, ev.evidence_text,
+                    ev.source, ev.created_at
+             FROM relation_evidence ev
+             JOIN relation_candidate c ON c.candidate_id = ev.candidate_id
+             JOIN document d ON d.document_id = ev.document_id
+             LEFT JOIN relation_evidence_assignment a
+               ON a.evidence_id = ev.evidence_id
+              AND a.superseded_by_judgement IS NULL
+             WHERE COALESCE(a.relation_id, c.relation_id) = ?1
+             ORDER BY ev.created_at, ev.rowid",
+            [relation_text(relation)],
+        )
+    }
+
+    /// Relation merge/split links; superseded ones only when asked
+    /// (history), oldest first.
+    pub fn relation_links(
+        &self,
+        include_superseded: bool,
+    ) -> Result<Vec<RelationLink>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT link_id, relation_a, relation_b, kind, judgement_id,
+                    superseded_by_judgement, created_at
+             FROM relation_link
+             WHERE (?1 OR superseded_by_judgement IS NULL)
+             ORDER BY created_at, rowid",
+        )?;
+        let rows = statement.query_map([include_superseded], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, i64>(6)?,
+            ))
+        })?;
+        let mut links = Vec::new();
+        for row in rows {
+            let (id, a, b, kind, judgement, superseded, at) = row?;
+            links.push(RelationLink::from_stored(
+                relation_link_from(&id)?,
+                relation_from(&a)?,
+                relation_from(&b)?,
+                RelationLinkKind::parse(&kind)
+                    .ok_or_else(|| corrupt(format!("unknown relation link kind `{kind}`")))?,
+                judgement_from(&judgement)?,
+                superseded.as_deref().map(judgement_from).transpose()?,
+                at,
+            ));
+        }
+        Ok(links)
+    }
+
+    /// Every relation merge/unmerge/split judgement, oldest first.
+    pub fn relation_judgements(&self) -> Result<Vec<RelationJudgement>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT judgement_id, kind, decided_by, reason, created_at
+             FROM relation_judgement ORDER BY created_at, rowid",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        let mut judgements = Vec::new();
+        for row in rows {
+            let (id, kind, decided_by, reason, at) = row?;
+            judgements.push(
+                RelationJudgement::new(
+                    judgement_from(&id)?,
+                    RelationJudgementKind::parse(&kind).ok_or_else(|| {
+                        corrupt(format!("unknown relation judgement kind `{kind}`"))
+                    })?,
+                    decided_by,
+                    reason,
+                    at,
+                )
+                .map_err(|e| corrupt(format!("stored judgement is invalid: {e}")))?,
+            );
+        }
+        Ok(judgements)
+    }
+
+    /// Merge two accepted relations: both ids, triples and evidence
+    /// preserved, one link created (DEC-032, the DEC-029 pattern).
+    /// Only accepted relations merge — a pending or rejected
+    /// candidate has no relation id to name, so merging onto a
+    /// rejected triple is impossible here, not merely refused. A
+    /// pair already merged (in either order) is refused.
+    pub fn merge_relations(
+        &mut self,
+        link: &RelationLink,
+        judgement: &RelationJudgement,
+    ) -> Result<(), StoreError> {
+        let tx = self.connection.transaction()?;
+        require_relation(&tx, link.relation_a())?;
+        require_relation(&tx, link.relation_b())?;
+        let already: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM relation_link
+                 WHERE kind = 'merge' AND superseded_by_judgement IS NULL
+                   AND ((relation_a = ?1 AND relation_b = ?2)
+                        OR (relation_a = ?2 AND relation_b = ?1))",
+                params![
+                    relation_text(link.relation_a()),
+                    relation_text(link.relation_b())
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if already.is_some() {
+            return Err(invalid_relation(
+                "these relations are already merged".to_string(),
+            ));
+        }
+        insert_relation_judgement(&tx, judgement)?;
+        insert_relation_link(&tx, link)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Unmerge: supersede the merge link by a new judgement.
+    /// Evidence is not touched. A split link cannot be unmerged.
+    pub fn unmerge_relation(
+        &mut self,
+        link: RelationLinkId,
+        judgement: &RelationJudgement,
+    ) -> Result<(), StoreError> {
+        let tx = self.connection.transaction()?;
+        let current: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT kind, superseded_by_judgement FROM relation_link WHERE link_id = ?1",
+                [relation_link_text(link)],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match current {
+            None => return Err(StoreError::UnknownRelationLink(link)),
+            Some((kind, _)) if kind != "merge" => {
+                return Err(invalid_relation(
+                    "only a merge link can be unmerged".to_string(),
+                ));
+            }
+            Some((_, Some(_))) => {
+                return Err(invalid_relation(
+                    "this link is already superseded".to_string(),
+                ));
+            }
+            Some(_) => {}
+        }
+        insert_relation_judgement(&tx, judgement)?;
+        tx.execute(
+            "UPDATE relation_link SET superseded_by_judgement = ?2 WHERE link_id = ?1",
+            params![relation_link_text(link), judgement_text(judgement.id())],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Split selected evidence of an accepted relation onto a fresh
+    /// accepted relation with the chosen triple (DEC-032), one
+    /// transaction, nothing deleted. The evidence rows keep their
+    /// candidate, span and provenance; an assignment row per moved
+    /// fragment records the new owner under the split judgement,
+    /// superseding any earlier assignment. The new triple gets an
+    /// accepted candidate (source `split`, or a pending candidate of
+    /// that triple adopted) with its own candidate judgement, so
+    /// extraction later proposing the triple absorbs into the new
+    /// relation instead of duplicating it. A rejected triple is
+    /// never resurrected, and an already accepted triple is refused
+    /// — merging is the way to join those. Moving no evidence, or
+    /// every fragment the relation owns, is refused: the primary
+    /// branch keeps at least one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_relation(
+        &mut self,
+        subject: &str,
+        subject_normalized: &str,
+        predicate: &str,
+        predicate_normalized: &str,
+        object: &str,
+        object_normalized: &str,
+        link: &RelationLink,
+        judgement: &RelationJudgement,
+        candidate_judgement_id: JudgementId,
+        moved: &[RelationEvidenceId],
+        now_ms: i64,
+    ) -> Result<Relation, StoreError> {
+        let source = link.relation_a();
+        let branch_id = link.relation_b();
+        let mut moved: Vec<RelationEvidenceId> = moved.to_vec();
+        moved.sort();
+        moved.dedup();
+        if moved.is_empty() {
+            return Err(invalid_relation(
+                "a split must move at least one evidence fragment".to_string(),
+            ));
+        }
+        let branch = Relation::new(branch_id, subject, predicate, object)
+            .map_err(|e| invalid_relation(e.to_string()))?;
+        let tx = self.connection.transaction()?;
+        require_relation(&tx, source)?;
+
+        // Every moved fragment exists and is currently owned by the
+        // source; the source keeps at least one fragment.
+        for evidence in &moved {
+            let owner: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT COALESCE(a.relation_id, c.relation_id)
+                     FROM relation_evidence ev
+                     JOIN relation_candidate c ON c.candidate_id = ev.candidate_id
+                     LEFT JOIN relation_evidence_assignment a
+                       ON a.evidence_id = ev.evidence_id
+                      AND a.superseded_by_judgement IS NULL
+                     WHERE ev.evidence_id = ?1",
+                    [evidence.as_stored()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match owner {
+                None => return Err(StoreError::UnknownRelationEvidence(*evidence)),
+                Some(owner) if owner.as_deref() != Some(relation_text(source).as_str()) => {
+                    return Err(invalid_relation(format!(
+                        "evidence {evidence} does not belong to this relation"
+                    )));
+                }
+                Some(_) => {}
+            }
+        }
+        let owned: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM relation_evidence ev
+             JOIN relation_candidate c ON c.candidate_id = ev.candidate_id
+             LEFT JOIN relation_evidence_assignment a
+               ON a.evidence_id = ev.evidence_id
+              AND a.superseded_by_judgement IS NULL
+             WHERE COALESCE(a.relation_id, c.relation_id) = ?1",
+            [relation_text(source)],
+            |row| row.get(0),
+        )?;
+        if owned <= moved.len() as i64 {
+            return Err(invalid_relation(
+                "a split must leave at least one evidence fragment on the primary branch"
+                    .to_string(),
+            ));
+        }
+
+        // The new triple must not resurrect a rejected triple or
+        // duplicate an accepted relation.
+        let candidate: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT candidate_id, review_state FROM relation_candidate
+                 WHERE subject_normalized = ?1 AND predicate_normalized = ?2
+                   AND object_normalized = ?3",
+                params![subject_normalized, predicate_normalized, object_normalized],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((_, state)) = &candidate {
+            match review_from(state)? {
+                ReviewState::Rejected => {
+                    return Err(invalid_relation(format!(
+                        "the relation {subject} — {predicate} — {object} was rejected                          before; a split does not resurrect it"
+                    )));
+                }
+                ReviewState::Accepted => {
+                    return Err(invalid_relation(format!(
+                        "the relation {subject} — {predicate} — {object} already                          exists; merge instead"
+                    )));
+                }
+                _ => {}
+            }
+        }
+        let clash: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM relation
+                 WHERE subject_normalized = ?1 AND predicate_normalized = ?2
+                   AND object_normalized = ?3",
+                params![subject_normalized, predicate_normalized, object_normalized],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if clash.is_some() {
+            return Err(invalid_relation(format!(
+                "the relation {subject} — {predicate} — {object} already exists;                  merge instead"
+            )));
+        }
+
+        insert_relation_judgement(&tx, judgement)?;
+        tx.execute(
+            "INSERT INTO relation
+                 (relation_id, subject_name, subject_normalized, predicate,
+                  predicate_normalized, object_name, object_normalized, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                relation_text(branch_id),
+                subject,
+                subject_normalized,
+                predicate,
+                predicate_normalized,
+                object,
+                object_normalized,
+                now_ms,
+            ],
+        )?;
+        // The accepted candidate extraction will absorb into: adopt a
+        // pending one of this triple, else create it.
+        let candidate_id = match candidate {
+            Some((id, _)) => {
+                tx.execute(
+                    "UPDATE relation_candidate
+                     SET review_state = 'accepted', relation_id = ?1
+                     WHERE candidate_id = ?2",
+                    params![relation_text(branch_id), id],
+                )?;
+                id
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO relation_candidate
+                         (subject_name, subject_normalized, predicate,
+                          predicate_normalized, object_name, object_normalized,
+                          source, model_name, review_state, relation_id, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'split', NULL, 'accepted', ?7, ?8)",
+                    params![
+                        subject,
+                        subject_normalized,
+                        predicate,
+                        predicate_normalized,
+                        object,
+                        object_normalized,
+                        relation_text(branch_id),
+                        now_ms,
+                    ],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        let supersedes: Option<String> = tx
+            .query_row(
+                "SELECT judgement_id FROM relation_candidate_judgement
+                 WHERE candidate_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                [candidate_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let candidate_judgement = RelationCandidateJudgement::new(
+            candidate_judgement_id,
+            RelationCandidateId::from_stored(candidate_id)
+                .ok_or_else(|| corrupt("a split candidate id is not positive"))?,
+            CandidateDecision::Accept,
+            Some(predicate.to_string()),
+            Some(branch_id),
+            judgement.decided_by(),
+            judgement.reason().map(str::to_string),
+            supersedes.as_deref().map(judgement_from).transpose()?,
+            now_ms,
+        )
+        .map_err(|e| invalid_relation(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO relation_candidate_judgement
+                 (judgement_id, candidate_id, decision, predicate, relation_id,
+                  decided_by, reason, supersedes_judgement_id, created_at)
+             VALUES (?1, ?2, 'accept', ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                judgement_text(candidate_judgement.id()),
+                candidate_id,
+                predicate,
+                relation_text(branch_id),
+                candidate_judgement.decided_by(),
+                candidate_judgement.reason(),
+                candidate_judgement.supersedes().map(judgement_text),
+                now_ms,
+            ],
+        )?;
+        insert_relation_link(&tx, link)?;
+        for evidence in &moved {
+            tx.execute(
+                "UPDATE relation_evidence_assignment
+                 SET superseded_by_judgement = ?2
+                 WHERE evidence_id = ?1 AND superseded_by_judgement IS NULL",
+                params![evidence.as_stored(), judgement_text(judgement.id())],
+            )?;
+            tx.execute(
+                "INSERT INTO relation_evidence_assignment
+                     (evidence_id, relation_id, judgement_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    evidence.as_stored(),
+                    relation_text(branch_id),
                     judgement_text(judgement.id()),
                     now_ms,
                 ],

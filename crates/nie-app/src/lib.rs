@@ -28,11 +28,16 @@ pub use app::{
     PREVIEW_ITEM_CAP,
 };
 pub use clock::{Clock, SystemClock};
-pub use entities::{EntityDetail, EntityLinkDetail, ExtractionModelError, ExtractionReport};
+pub use entities::{
+    EntityDetail, EntityLinkDetail, ExtractionModelError, ExtractionReport, RelationDetail,
+    RelationLinkDetail,
+};
 pub use ids::{AppIds, RandomIds};
 pub use jobs::{ControlHandle, JobController, JobError, JobOutcome, JobState, JobStatus};
 pub use motifs::{MotifDetail, MotifLinkDetail};
-pub use search::{ReviewFilter, SearchFilterValues, SearchFilters, MAX_HIT_ANNOTATIONS};
+pub use search::{
+    RelationTypeGroup, ReviewFilter, SearchFilterValues, SearchFilters, MAX_HIT_ANNOTATIONS,
+};
 pub use semantic::{
     SearchMode, SearchOutcome, SemanticIndexReport, SemanticModelError, SemanticStatus,
 };
@@ -57,8 +62,9 @@ pub use nie_domain::{
     MembershipCandidateSignal, MembershipId, MembershipRole, MembershipTarget, MentionId, Motif,
     MotifCandidateId, MotifCandidateJudgement, MotifId, MotifJudgement, MotifJudgementKind,
     MotifLink, MotifLinkId, MotifLinkKind, OccurrenceId, ProposalSource, Relation,
-    RelationCandidateId, RelationCandidateJudgement, RelationId, ReviewState, Story, StoryId,
-    StoryLink, StoryLinkId, StoryLinkKind, StoryMembership,
+    RelationCandidateId, RelationCandidateJudgement, RelationEvidenceId, RelationId,
+    RelationJudgement, RelationJudgementKind, RelationLink, RelationLinkId, RelationLinkKind,
+    ReviewState, Story, StoryId, StoryLink, StoryLinkId, StoryLinkKind, StoryMembership,
 };
 pub use nie_storage::{
     EntityCandidateRecord, EntityRecord, HypothesisDocument, HypothesisRecord,

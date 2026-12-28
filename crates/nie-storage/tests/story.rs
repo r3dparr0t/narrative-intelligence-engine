@@ -65,7 +65,10 @@ fn a_v1_database_upgrades_in_place_and_story_tables_work() {
     {
         let conn = rusqlite::Connection::open(data.join(DATABASE_FILE)).unwrap();
         conn.execute_batch(
-            "DROP TABLE motif_occurrence_assignment;
+            "DROP TABLE relation_evidence_assignment;
+             DROP TABLE relation_link;
+             DROP TABLE relation_judgement;
+             DROP TABLE motif_occurrence_assignment;
              DROP TABLE motif_link;
              DROP TABLE motif_judgement;
              DROP TABLE entity_mention_assignment;
@@ -99,7 +102,7 @@ fn a_v1_database_upgrades_in_place_and_story_tables_work() {
     // Reopening migrates to the current schema without losing the document or its bytes.
     let mut store = Store::open(&data, &[]).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 9);
+    assert_eq!(SCHEMA_VERSION, 10);
     let docs = store.documents(root).unwrap();
     assert_eq!(docs.len(), 1);
     assert_eq!(store.raw_bytes(rev).unwrap().bytes(), bytes);
@@ -207,6 +210,9 @@ fn a_v7_database_upgrades_in_place_and_judgements_survive_the_rebuild() {
         let conn = rusqlite::Connection::open(data.join(DATABASE_FILE)).unwrap();
         conn.execute_batch(
             "PRAGMA foreign_keys = OFF;
+             DROP TABLE relation_evidence_assignment;
+             DROP TABLE relation_link;
+             DROP TABLE relation_judgement;
              DROP TABLE motif_occurrence_assignment;
              DROP TABLE motif_link;
              DROP TABLE motif_judgement;

@@ -49,7 +49,7 @@
   #candidates-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .8rem; }
   #candidates-list .candidate-title { font-weight: 600; }
   #candidates-list .candidate-meta { font-size: .88em; opacity: .75; }
-  #entities-list, #relations-list, #accepted-entities-list, #motifs-list, #accepted-motifs-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .8rem; }
+  #entities-list, #relations-list, #accepted-entities-list, #accepted-relations-list, #motifs-list, #accepted-motifs-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .8rem; }
   #entities-list .entity-name, #relations-list .relation-title, #motifs-list .motif-label, #accepted-motifs-list .motif-label { font-weight: 600; }
   .entity-meta { font-size: .88em; opacity: .75; }
   .entity-evidence { margin: .25rem 0; }
@@ -158,6 +158,9 @@
     <h3 data-i18n="accepted_entities">Accepted entities</h3>
     <p id="accepted-entities-status" class="muted"></p>
     <ul id="accepted-entities-list"></ul>
+    <h3 data-i18n="accepted_relations">Accepted relations</h3>
+    <p id="accepted-relations-status" class="muted"></p>
+    <ul id="accepted-relations-list"></ul>
     <h3 data-i18n="motif_candidates">Motif candidates</h3>
     <p id="motifs-status" class="muted" aria-live="polite"></p>
     <ul id="motifs-list"></ul>
@@ -585,6 +588,36 @@ const CATALOGS = {
     "entity_judgement_split": "Entity split",
     "error_unknown_entity_link": "That entity link does not exist.",
     "error_unknown_mention": "That mention does not exist.",
+    "accepted_relations": "Accepted relations",
+    "accepted_relations_empty": "No relations accepted yet.",
+    "relation_details": "Details",
+    "relation_details_hide": "Hide details",
+    "relation_no_evidence": "No evidence recorded.",
+    "relation_merge": "Merge",
+    "relation_merge_pick": "Merge with…",
+    "relation_merge_confirm": "Merge the relations {label} and {other}? Both wordings and all their evidence stay; the relation-type filter covers both, and you can unmerge later. Nothing is deleted.",
+    "relation_merged_with": "Merged with {label}",
+    "relation_split_from": "Split off from {label}",
+    "relation_split_into": "Split off into {label}",
+    "relation_unmerge": "Unmerge",
+    "relation_unmerge_confirm": "Unmerge {label} and {other}? The link is superseded and stays in the history; evidence does not move.",
+    "relation_split": "Split selected evidence out",
+    "relation_split_subject_placeholder": "Subject of the new relation…",
+    "relation_split_predicate_placeholder": "Predicate of the new relation…",
+    "relation_split_object_placeholder": "Object of the new relation…",
+    "relation_split_hint": "Tick evidence above, write the new relation's subject, predicate and object, then split. The original relation keeps its identity and the rest of its evidence; nothing is deleted.",
+    "relation_split_confirm": "Move the ticked evidence out of {label} into a new relation {other}? The evidence keeps its exact fragment; the move is recorded in the history.",
+    "relation_split_none": "Tick at least one evidence fragment to split out first.",
+    "relation_history": "Decision history",
+    "relation_history_empty": "No merge or split decisions recorded yet.",
+    "relation_judgement_merge": "Relations merged",
+    "relation_judgement_unmerge": "Relation link removed",
+    "relation_judgement_split": "Relation split",
+    "relation_name_merged_with": "{name} is merged with {label}",
+    "error_unknown_relation": "That relation does not exist.",
+    "error_unknown_relation_link": "That relation link does not exist.",
+    "error_unknown_relation_evidence": "That evidence fragment does not exist.",
+    "error_relation_conflict": "That decision does not fit the current records.",
     "motif_details": "Details",
     "motif_details_hide": "Hide details",
     "motif_no_occurrences": "No occurrences recorded.",
@@ -940,6 +973,36 @@ const CATALOGS = {
     "entity_judgement_split": "موجودیت جدا شد",
     "error_unknown_entity_link": "چنین پیوند موجودیتی وجود ندارد.",
     "error_unknown_mention": "چنین اشاره‌ای وجود ندارد.",
+    "accepted_relations": "رابطه‌های پذیرفته‌شده",
+    "accepted_relations_empty": "هنوز رابطه‌ای پذیرفته نشده است.",
+    "relation_details": "جزئیات",
+    "relation_details_hide": "بستن جزئیات",
+    "relation_no_evidence": "شاهدی ثبت نشده است.",
+    "relation_merge": "یکی کردن",
+    "relation_merge_pick": "یکی کردن با…",
+    "relation_merge_confirm": "رابطه‌های {label} و {other} یکی شوند؟ هر دو عبارت و همهٔ شاهدهایشان می‌مانند؛ فیلتر نوع رابطه هر دو را پوشش می‌دهد و بعداً می‌توانید پیوندشان را بردارید. هیچ چیزی حذف نمی‌شود.",
+    "relation_merged_with": "با {label} یکی شده است",
+    "relation_split_from": "از {label} جدا شده است",
+    "relation_split_into": "به {label} جدا شده است",
+    "relation_unmerge": "جدا کردن پیوند",
+    "relation_unmerge_confirm": "پیوند {label} و {other} برداشته شود؟ پیوند کنار گذاشته می‌شود و در تاریخچه می‌ماند؛ شاهدها جابه‌جا نمی‌شوند.",
+    "relation_split": "جدا کردن شاهدهای انتخاب‌شده",
+    "relation_split_subject_placeholder": "فاعل رابطهٔ تازه…",
+    "relation_split_predicate_placeholder": "گزارهٔ رابطهٔ تازه…",
+    "relation_split_object_placeholder": "مفعول رابطهٔ تازه…",
+    "relation_split_hint": "شاهدها را در بالا انتخاب کنید، فاعل و گزاره و مفعول رابطهٔ تازه را بنویسید، بعد جدا کنید. رابطهٔ اصلی هویت و بقیهٔ شاهدهایش را نگه می‌دارد؛ هیچ چیزی حذف نمی‌شود.",
+    "relation_split_confirm": "شاهدهای انتخاب‌شده از {label} به رابطهٔ تازهٔ {other} بروند؟ شاهدها تکهٔ دقیقشان را نگه می‌دارند و این جابه‌جایی در تاریخچه ثبت می‌شود.",
+    "relation_split_none": "اول دست‌کم یک شاهد را برای جدا کردن انتخاب کنید.",
+    "relation_history": "تاریخچهٔ تصمیم‌ها",
+    "relation_history_empty": "هنوز تصمیمی برای یکی کردن یا جدا کردن ثبت نشده است.",
+    "relation_judgement_merge": "رابطه‌ها یکی شدند",
+    "relation_judgement_unmerge": "پیوند رابطه‌ها برداشته شد",
+    "relation_judgement_split": "رابطه جدا شد",
+    "relation_name_merged_with": "{name} با {label} یکی شده است",
+    "error_unknown_relation": "چنین رابطه‌ای وجود ندارد.",
+    "error_unknown_relation_link": "چنین پیوند رابطه‌ای وجود ندارد.",
+    "error_unknown_relation_evidence": "چنین شاهدی وجود ندارد.",
+    "error_relation_conflict": "این تصمیم با ثبت‌های فعلی نمی‌خواند.",
     "motif_details": "جزئیات",
     "motif_details_hide": "بستن جزئیات",
     "motif_no_occurrences": "رخدادی ثبت نشده است.",
@@ -989,6 +1052,7 @@ let candidatesAnswer = null;  // last /api/membership-candidates answer (the pen
 let entitiesAnswer = null;    // last /api/entity-candidates answer (the pending queue)
 let relationsAnswer = null;   // last /api/relation-candidates answer (the pending queue)
 let acceptedEntitiesAnswer = null;  // last /api/entities answer
+let acceptedRelationsAnswer = null; // last /api/relations answer
 let motifsAnswer = null;      // last /api/motif-candidates answer (the pending queue)
 let acceptedMotifsAnswer = null;  // last /api/motifs answer
 let previewAnswer = null;   // last /api/scan/preview answer, kept across language switches
@@ -1650,10 +1714,15 @@ function renderSearchFilters() {
   allRelations.textContent = relationTypes.length === 0
     ? t("search_no_relations") : t("search_all_relations");
   relationSelect.appendChild(allRelations);
+  const relationGroups =
+    (searchFilterValues && searchFilterValues.relation_type_groups) || [];
   for (const predicate of relationTypes) {
     const option = document.createElement("option");
     option.value = predicate;
-    option.textContent = predicate;
+    const group = relationGroups.find((found) => found.predicate === predicate);
+    option.textContent = group && group.merged_with.length > 0
+      ? predicate + " = " + group.merged_with.join(" = ")
+      : predicate;
     relationSelect.appendChild(option);
   }
   relationSelect.value = searchRelation;
@@ -2296,6 +2365,8 @@ let expandedEntityId = "";    // entity whose detail is open ("" = none)
 let entityDetailAnswer = null; // last /api/entities/:id answer
 let expandedMotifId = "";     // motif whose detail is open ("" = none)
 let motifDetailAnswer = null;  // last /api/motifs/:id answer
+let expandedRelationId = "";  // relation whose detail is open ("" = none)
+let relationDetailAnswer = null; // last /api/relations/:id answer
 
 function kindSelect(current) {
   const select = document.createElement("select");
@@ -2571,6 +2642,128 @@ function renderMotifDetail(motif, detail) {
   return box;
 }
 
+
+function relationLabel(relation) {
+  return relation.subject + " — " + relation.predicate + " — " + relation.object;
+}
+
+function renderRelationDetail(relation, detail) {
+  const box = document.createElement("div");
+  box.className = "story-detail";
+  const label = relationLabel(relation);
+  // Subject/object names that are merged entities say so (DEC-032);
+  // the triple itself keeps its accepted wording.
+  for (const [name, partners] of [
+    [relation.subject, detail.subject_merged_with || []],
+    [relation.object, detail.object_merged_with || []],
+  ]) {
+    if (partners.length > 0) {
+      const line = document.createElement("p");
+      line.className = "muted";
+      line.textContent = t("relation_name_merged_with", {
+        name,
+        label: partners.join(lang === "fa" ? "، " : ", "),
+      });
+      box.appendChild(line);
+    }
+  }
+  const checks = [];
+  if (detail.evidence.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = t("relation_no_evidence");
+    box.appendChild(empty);
+  }
+  for (const evidence of detail.evidence) {
+    box.appendChild(evidenceCheckRow(evidence, checks));
+  }
+  const others = ((acceptedRelationsAnswer && acceptedRelationsAnswer.relations) || [])
+    .filter((other) => other.id !== relation.id &&
+      !(relation.merged_with || []).includes(other.id))
+    .map((other) => ({ id: other.id, label: relationLabel(other) }));
+  if (others.length > 0) {
+    box.appendChild(mergeRow(others, "relation_merge_pick", "relation_merge",
+      async (other) => {
+        if (!confirm(t("relation_merge_confirm",
+          { label, other: other.label }))) return;
+        await api("POST", "/api/relations/" + relation.id + "/merge",
+          { other_relation_id: other.id });
+        await refreshEntities();
+      }));
+  }
+  const named = {
+    ...detail,
+    label,
+    links: detail.links.map((link) => ({
+      ...link,
+      other_label: link.other_subject + " — " + link.other_predicate +
+        " — " + link.other_object,
+    })),
+  };
+  for (const row of linkRows(named, relation.id, "relation_a", "relation_b", {
+    mergedWith: "relation_merged_with",
+    splitInto: "relation_split_into",
+    splitFrom: "relation_split_from",
+    unmerge: "relation_unmerge",
+    unmergeConfirm: "relation_unmerge_confirm",
+  }, async (link) => {
+    await api("POST", "/api/relations/" + relation.id + "/unmerge",
+      { link_id: link.id });
+    await refreshEntities();
+  })) box.appendChild(row);
+  if (detail.evidence.length > 1) {
+    const hint = document.createElement("p");
+    hint.className = "muted";
+    hint.textContent = t("relation_split_hint");
+    box.appendChild(hint);
+    const splitRow = document.createElement("div");
+    splitRow.className = "row";
+    const inputs = {};
+    for (const [field, value, placeholder] of [
+      ["subject", relation.subject, "relation_split_subject_placeholder"],
+      ["predicate", relation.predicate, "relation_split_predicate_placeholder"],
+      ["object", relation.object, "relation_split_object_placeholder"],
+    ]) {
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "grow entity-decide";
+      input.value = value;
+      input.placeholder = t(placeholder);
+      inputs[field] = input;
+      splitRow.appendChild(input);
+    }
+    const split = document.createElement("button");
+    split.type = "button";
+    split.className = "entity-decide";
+    split.textContent = t("relation_split");
+    split.addEventListener("click", () => act(async () => {
+      const moved = checks.filter((entry) => entry.check.checked)
+        .map((entry) => entry.id);
+      if (moved.length === 0) {
+        notice(t("relation_split_none"));
+        return;
+      }
+      const subject = inputs.subject.value.trim();
+      const predicate = inputs.predicate.value.trim();
+      const object = inputs.object.value.trim();
+      if (!subject || !predicate || !object) return;
+      const other = subject + " — " + predicate + " — " + object;
+      if (!confirm(t("relation_split_confirm", { label, other }))) return;
+      await api("POST", "/api/relations/" + relation.id + "/split",
+        { subject, predicate, object, evidence_ids: moved });
+      await refreshEntities();
+    }));
+    splitRow.appendChild(split);
+    box.appendChild(splitRow);
+  }
+  box.appendChild(historyBlock(detail, {
+    history: "relation_history",
+    historyEmpty: "relation_history_empty",
+    judgementPrefix: "relation_judgement_",
+  }));
+  return box;
+}
+
 function renderEntities() {
   const list = $("entities-list");
   list.innerHTML = "";
@@ -2703,6 +2896,55 @@ function renderEntities() {
       acceptedList.appendChild(li);
     }
   }
+  const acceptedRelationList = $("accepted-relations-list");
+  acceptedRelationList.innerHTML = "";
+  if (acceptedRelationsAnswer) {
+    const relations = acceptedRelationsAnswer.relations;
+    $("accepted-relations-status").textContent =
+      relations.length === 0 ? t("accepted_relations_empty") : "";
+    const relationLabels = new Map(
+      relations.map((relation) => [relation.id, relationLabel(relation)]));
+    for (const relation of relations) {
+      const li = document.createElement("li");
+      const title = document.createElement("span");
+      title.className = "relation-title";
+      title.textContent = relationLabel(relation);
+      li.appendChild(title);
+      const meta = document.createElement("span");
+      meta.className = "entity-meta";
+      let text = " · " +
+        t("relation_evidence", { count: num(relation.evidence_count) });
+      const partners = (relation.merged_with || [])
+        .map((id) => relationLabels.get(id)).filter(Boolean);
+      if (partners.length > 0) {
+        text += " · " + t("relation_merged_with",
+          { label: partners.join(lang === "fa" ? "، " : ", ") });
+      }
+      meta.textContent = text;
+      li.appendChild(meta);
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.textContent = expandedRelationId === relation.id
+        ? t("relation_details_hide") : t("relation_details");
+      toggle.addEventListener("click", () => act(async () => {
+        if (expandedRelationId === relation.id) {
+          expandedRelationId = "";
+          relationDetailAnswer = null;
+          renderEntities();
+          return;
+        }
+        expandedRelationId = relation.id;
+        relationDetailAnswer = await api("GET", "/api/relations/" + relation.id);
+        renderEntities();
+      }));
+      li.appendChild(document.createTextNode(" "));
+      li.appendChild(toggle);
+      if (expandedRelationId === relation.id && relationDetailAnswer) {
+        li.appendChild(renderRelationDetail(relation, relationDetailAnswer.relation));
+      }
+      acceptedRelationList.appendChild(li);
+    }
+  }
   const motifList = $("motifs-list");
   motifList.innerHTML = "";
   if (motifsAnswer) {
@@ -2808,6 +3050,7 @@ async function loadEntities() {
   entitiesAnswer = await api("GET", "/api/entity-candidates");
   relationsAnswer = await api("GET", "/api/relation-candidates");
   acceptedEntitiesAnswer = await api("GET", "/api/entities");
+  acceptedRelationsAnswer = await api("GET", "/api/relations");
   motifsAnswer = await api("GET", "/api/motif-candidates");
   acceptedMotifsAnswer = await api("GET", "/api/motifs");
   try {
@@ -2821,6 +3064,9 @@ async function loadEntities() {
   }
   if (expandedMotifId) {
     motifDetailAnswer = await api("GET", "/api/motifs/" + expandedMotifId);
+  }
+  if (expandedRelationId) {
+    relationDetailAnswer = await api("GET", "/api/relations/" + expandedRelationId);
   }
   renderEntities();
   renderSearchFilters();

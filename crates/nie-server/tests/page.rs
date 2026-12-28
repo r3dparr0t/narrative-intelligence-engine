@@ -660,3 +660,61 @@ fn the_page_has_source_relation_date_and_review_search_filters() {
         assert!(PAGE.contains(word), "no Persian filter wording {word}");
     }
 }
+
+#[test]
+fn the_page_has_accepted_relations_with_merge_and_split() {
+    // DEC-032: accepted relations expand in the entities card —
+    // evidence tickable for split, merge picker, unmerge, split with
+    // a chosen triple, decision history, plain confirmations — and
+    // the relation-type dropdown names merged predicates together.
+    for id in ["accepted-relations-list", "accepted-relations-status"] {
+        assert!(
+            PAGE.contains(&format!("id=\"{id}\"")),
+            "the page has no #{id}"
+        );
+    }
+    for endpoint in [
+        "/api/relations",
+        "/api/relations/\" + relation.id + \"/merge",
+        "/api/relations/\" + relation.id + \"/unmerge",
+        "/api/relations/\" + relation.id + \"/split",
+        "relation_type_groups",
+        "merged_with",
+    ] {
+        assert!(PAGE.contains(endpoint), "the page never uses {endpoint}");
+    }
+    for key in [
+        "accepted_relations",
+        "accepted_relations_empty",
+        "relation_details",
+        "relation_merge",
+        "relation_merge_pick",
+        "relation_merge_confirm",
+        "relation_merged_with",
+        "relation_unmerge",
+        "relation_unmerge_confirm",
+        "relation_split",
+        "relation_split_hint",
+        "relation_split_confirm",
+        "relation_split_none",
+        "relation_history",
+        "relation_judgement_merge",
+        "relation_judgement_unmerge",
+        "relation_judgement_split",
+        "relation_name_merged_with",
+        "error_unknown_relation",
+        "error_unknown_relation_link",
+        "error_unknown_relation_evidence",
+        "error_relation_conflict",
+    ] {
+        assert!(PAGE.contains(&format!("\"{key}\"")), "no catalog key {key}");
+    }
+    for word in [
+        "رابطه‌های پذیرفته‌شده",
+        "هیچ چیزی حذف نمی‌شود",
+        "رابطه‌ها یکی شدند",
+        "جدا کردن شاهدهای انتخاب‌شده",
+    ] {
+        assert!(PAGE.contains(word), "no Persian relation wording {word}");
+    }
+}

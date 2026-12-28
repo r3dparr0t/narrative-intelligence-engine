@@ -68,7 +68,10 @@ fn a_v6_database_upgrades_in_place_and_embedding_chunks_round_trip() {
     {
         let conn = rusqlite::Connection::open(data.join(DATABASE_FILE)).unwrap();
         conn.execute_batch(
-            "DROP TABLE motif_occurrence_assignment;
+            "DROP TABLE relation_evidence_assignment;
+             DROP TABLE relation_link;
+             DROP TABLE relation_judgement;
+             DROP TABLE motif_occurrence_assignment;
              DROP TABLE motif_link;
              DROP TABLE motif_judgement;
              DROP TABLE entity_mention_assignment;
@@ -83,7 +86,7 @@ fn a_v6_database_upgrades_in_place_and_embedding_chunks_round_trip() {
     // Reopening migrates to v7 without losing the document.
     let mut store = Store::open(&data, &[]).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 9);
+    assert_eq!(SCHEMA_VERSION, 10);
     assert_eq!(store.documents(root).unwrap().len(), 1);
     assert!(store.embedding_chunks("fake-embed").unwrap().is_empty());
     assert_eq!(store.embedding_chunk_count().unwrap(), 0);

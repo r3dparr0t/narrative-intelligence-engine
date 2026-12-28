@@ -10,8 +10,8 @@ use nie_storage::StoredRoot;
 use crate::app::{App, AppConfig, AppError, ScanPreview};
 use crate::jobs::{JobController, JobError, JobStatus};
 use crate::search::{
-    annotate, build_index, current_key, live_documents, run, search_scope, source_of, IndexKey,
-    SearchFilterValues, SearchFilters, SearchScope,
+    annotate, build_index, current_key, live_documents, relation_type_groups, run, search_scope,
+    source_of, IndexKey, SearchFilterValues, SearchFilters, SearchScope,
 };
 use crate::semantic::{
     SearchMode, SearchOutcome, SemanticIndexReport, SemanticModelError, SemanticStatus,
@@ -22,14 +22,15 @@ use nie_domain::{
     ContinuityJudgement, Entity, EntityCandidateId, EntityId, EntityKind, EntityLink, EntityLinkId,
     HypothesisId, MembershipCandidateId, MembershipId, MembershipRole, MembershipTarget, MentionId,
     Motif, MotifCandidateId, MotifId, MotifLink, MotifLinkId, OccurrenceId, Relation,
-    RelationCandidateId, ReviewState, Story, StoryId, StoryLinkId, StoryMembership,
+    RelationCandidateId, RelationEvidenceId, RelationId, RelationLink, RelationLinkId, ReviewState,
+    Story, StoryId, StoryLinkId, StoryMembership,
 };
 use nie_storage::{
     EntityCandidateRecord, EntityRecord, HypothesisRecord, MembershipCandidateRecord,
     MotifCandidateRecord, MotifRecord, RelationCandidateRecord, RelationRecord,
 };
 
-use crate::entities::{EntityDetail, ExtractionReport};
+use crate::entities::{EntityDetail, ExtractionReport, RelationDetail};
 use crate::motifs::MotifDetail;
 
 /// Why a workspace request was refused.
@@ -415,9 +416,11 @@ impl Workspace {
             .collect();
         relation_types.sort();
         relation_types.dedup();
+        let relation_type_groups = relation_type_groups(&app)?;
         Ok(SearchFilterValues {
             sources,
             relation_types,
+            relation_type_groups,
         })
     }
 
@@ -1084,6 +1087,61 @@ impl Workspace {
         judgement: &HumanJudgement,
     ) -> Result<(Motif, MotifLink), WorkspaceError> {
         self.judgement_write(|app| app.split_motif(motif, label, moved, judgement))
+    }
+
+    /// One accepted relation in full (DEC-032). Read-only.
+    pub fn relation_detail(
+        &self,
+        relation: RelationId,
+    ) -> Result<Option<RelationDetail>, WorkspaceError> {
+        Ok(self.lock().app.relation_detail(relation)?)
+    }
+
+    /// Relation merge/split links; superseded only when asked.
+    /// Read-only.
+    pub fn relation_links(
+        &self,
+        include_superseded: bool,
+    ) -> Result<Vec<RelationLink>, WorkspaceError> {
+        Ok(self.lock().app.relation_links(include_superseded)?)
+    }
+
+    /// Merge two accepted relations by a recorded judgement
+    /// (DEC-032). Locked while a job or model run is busy, like
+    /// other judgement writes.
+    pub fn merge_relations(
+        &self,
+        a: RelationId,
+        b: RelationId,
+        judgement: &HumanJudgement,
+    ) -> Result<RelationLink, WorkspaceError> {
+        self.judgement_write(|app| app.merge_relations(a, b, judgement))
+    }
+
+    /// Unmerge a relation link by a recorded judgement (DEC-032).
+    pub fn unmerge_relation(
+        &self,
+        link: RelationLinkId,
+        judgement: &HumanJudgement,
+    ) -> Result<(), WorkspaceError> {
+        self.judgement_write(|app| app.unmerge_relation(link, judgement))
+    }
+
+    /// Split selected evidence onto a fresh accepted relation by a
+    /// recorded judgement (DEC-032).
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_relation(
+        &self,
+        relation: RelationId,
+        subject: &str,
+        predicate: &str,
+        object: &str,
+        moved: &[RelationEvidenceId],
+        judgement: &HumanJudgement,
+    ) -> Result<(Relation, RelationLink), WorkspaceError> {
+        self.judgement_write(|app| {
+            app.split_relation(relation, subject, predicate, object, moved, judgement)
+        })
     }
 }
 

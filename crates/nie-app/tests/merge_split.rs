@@ -504,3 +504,430 @@ fn motif_merge_split_filter_and_extraction() {
     );
     assert_eq!(fx.motif_filter_paths(other.id()), vec!["a2.md", "d.md"]);
 }
+
+// ---- relation merge/split (DEC-032) ---------------------------------------------------
+
+use nie_app::{RelationEvidenceId, RelationId};
+
+/// A fake Ollama answering every generate request with `response`.
+fn fake_generate_ollama(response: &'static str) -> String {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            let mut body_len = None;
+            loop {
+                match stream.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        request.extend_from_slice(&buffer[..n]);
+                        if body_len.is_none() {
+                            if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let head = String::from_utf8_lossy(&request[..end]).to_lowercase();
+                                body_len = head
+                                    .lines()
+                                    .find_map(|line| line.strip_prefix("content-length:"))
+                                    .and_then(|value| value.trim().parse::<usize>().ok())
+                                    .map(|len| end + 4 + len);
+                            }
+                        }
+                        if body_len.is_some_and(|total| request.len() >= total) {
+                            break;
+                        }
+                    }
+                }
+            }
+            let body = format!(
+                "{{\"response\":{},\"done\":true}}",
+                serde_json::to_string(response).unwrap()
+            );
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(answer.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    address
+}
+
+impl Fx {
+    fn setup_model(&self, files: &[(&str, &str)], response: &'static str) {
+        let vault = self.vault(files);
+        self.ws.switch_vault(&vault).unwrap();
+        self.ingest();
+        let address = fake_generate_ollama(response);
+        self.ws.change_ollama_address(Some(address)).unwrap();
+        self.ws
+            .change_ollama_model(Some("fake-model".to_string()))
+            .unwrap();
+        self.ws.extract_entities().unwrap();
+    }
+
+    fn accept_relation(&self, subject: &str, predicate: &str) -> RelationId {
+        let candidate = self
+            .ws
+            .relation_candidates(Some(ReviewState::Unreviewed))
+            .unwrap()
+            .into_iter()
+            .find(|candidate| candidate.subject_name == subject && candidate.predicate == predicate)
+            .unwrap_or_else(|| panic!("{subject} — {predicate} proposed"));
+        self.ws
+            .accept_relation_candidate(candidate.id, None, &judgement())
+            .unwrap()
+            .id()
+    }
+
+    fn relation_filter_paths(&self, predicate: &str) -> Vec<String> {
+        let mut paths: Vec<String> = self
+            .ws
+            .search_filtered_by(
+                "کتاب",
+                &SearchFilters {
+                    relation_type: Some(predicate.to_string()),
+                    ..SearchFilters::default()
+                },
+            )
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|hit| hit.path)
+            .collect();
+        paths.sort();
+        paths
+    }
+}
+
+#[test]
+fn merged_relations_filter_together_and_unmerge_restores() {
+    let fx = Fx::new();
+    fx.setup_model(
+        &[
+            ("a.md", "کتاب ایرج در تهران زندگی می‌کرد.\n"),
+            ("b.md", "کتاب آقای ایرج در تهران ساکن بود.\n"),
+            ("c.md", "کتاب دکتر در مشهد ساکن بود.\n"),
+            ("d.md", "کتاب بی‌ربط ماند.\n"),
+        ],
+        r#"{"entities":[],"relations":[
+            {"subject":"ایرج","predicate":"زندگی می‌کند در","object":"تهران","evidence":"ایرج در تهران زندگی می‌کرد"},
+            {"subject":"آقای ایرج","predicate":"ساکن است در","object":"تهران","evidence":"آقای ایرج در تهران ساکن بود"},
+            {"subject":"دکتر","predicate":"ساکن است در","object":"مشهد","evidence":"دکتر در مشهد ساکن بود"}
+        ]}"#,
+    );
+    let lives = fx.accept_relation("ایرج", "زندگی می‌کند در");
+    let resident = fx.accept_relation("آقای ایرج", "ساکن است در");
+    fx.accept_relation("دکتر", "ساکن است در");
+
+    assert_eq!(fx.relation_filter_paths("زندگی می‌کند در"), vec!["a.md"]);
+    assert_eq!(
+        fx.relation_filter_paths("ساکن است در"),
+        vec!["b.md", "c.md"]
+    );
+
+    // Merging with itself, and merging an unknown relation, are refused.
+    assert!(fx.ws.merge_relations(lives, lives, &judgement()).is_err());
+    let unknown = RelationId::parse("00000000-0000-0000-0000-000000000099").unwrap();
+    assert!(fx.ws.merge_relations(lives, unknown, &judgement()).is_err());
+
+    // The same fact under two wordings merges at the record level:
+    // filtering by either predicate covers both documents, but the
+    // predicate spellings do not become synonyms everywhere — دکتر's
+    // «ساکن است در» is a different pair and stays out of the
+    // «زندگی می‌کند در» filter.
+    let link = fx
+        .ws
+        .merge_relations(lives, resident, &judgement())
+        .unwrap();
+    assert!(fx
+        .ws
+        .merge_relations(resident, lives, &judgement())
+        .is_err());
+    assert_eq!(
+        fx.relation_filter_paths("زندگی می‌کند در"),
+        vec!["a.md", "b.md"]
+    );
+    assert_eq!(
+        fx.relation_filter_paths("ساکن است در"),
+        vec!["a.md", "b.md", "c.md"]
+    );
+
+    // Annotation names the relation actually evidenced in the
+    // document, never its merge partner, and the filtered group
+    // sorts first.
+    let results = fx
+        .ws
+        .search_filtered_by(
+            "کتاب",
+            &SearchFilters {
+                relation_type: Some("زندگی می‌کند در".to_string()),
+                ..SearchFilters::default()
+            },
+        )
+        .unwrap();
+    let b = results.hits.iter().find(|hit| hit.path == "b.md").unwrap();
+    assert_eq!(b.relations.len(), 1);
+    assert_eq!(b.relations[0].relation_id, resident);
+    assert_eq!(b.relations[0].subject, "آقای ایرج");
+
+    // The dropdown values name the merged predicates together.
+    let values = fx.ws.search_filter_values().unwrap();
+    let lives_group = values
+        .relation_type_groups
+        .iter()
+        .find(|group| group.predicate == "زندگی می‌کند در")
+        .expect("predicate listed");
+    assert_eq!(lives_group.merged_with, vec!["ساکن است در".to_string()]);
+
+    // Detail shows the merge partner and the judgement history.
+    let detail = fx.ws.relation_detail(lives).unwrap().unwrap();
+    assert_eq!(detail.evidence.len(), 1);
+    assert_eq!(detail.links.len(), 1);
+    assert_eq!(detail.links[0].other_subject, "آقای ایرج");
+    assert_eq!(detail.links[0].other_predicate, "ساکن است در");
+    assert!(!detail.links[0].link.is_superseded());
+    assert_eq!(detail.judgements.len(), 1);
+    assert_eq!(detail.judgements[0].kind().as_str(), "merge");
+    assert_eq!(detail.judgements[0].decided_by(), "منوچهر");
+
+    // Extraction afterwards proposing either merged variant absorbs
+    // into the accepted records: no pending candidate, no duplicate
+    // relation.
+    fx.ws.extract_entities().unwrap();
+    assert_eq!(fx.ws.relations().unwrap().len(), 3);
+    let pending = fx
+        .ws
+        .relation_candidates(Some(ReviewState::Unreviewed))
+        .unwrap();
+    assert!(pending.is_empty(), "merged variant resurfaced: {pending:?}");
+
+    // Unmerging narrows the filter again; twice is refused, and the
+    // superseded link stays in the history. The pair may merge again.
+    fx.ws.unmerge_relation(link.id(), &judgement()).unwrap();
+    assert_eq!(fx.relation_filter_paths("زندگی می‌کند در"), vec!["a.md"]);
+    assert!(fx.ws.unmerge_relation(link.id(), &judgement()).is_err());
+    let detail = fx.ws.relation_detail(lives).unwrap().unwrap();
+    assert_eq!(detail.links.len(), 1);
+    assert!(detail.links[0].link.is_superseded());
+    let kinds: Vec<&str> = detail
+        .judgements
+        .iter()
+        .map(|judgement| judgement.kind().as_str())
+        .collect();
+    assert_eq!(kinds, vec!["merge", "unmerge"]);
+    fx.ws
+        .merge_relations(lives, resident, &judgement())
+        .unwrap();
+    assert_eq!(
+        fx.relation_filter_paths("زندگی می‌کند در"),
+        vec!["a.md", "b.md"]
+    );
+}
+
+#[test]
+fn split_relation_moves_selected_evidence_only_and_extraction_absorbs() {
+    let fx = Fx::new();
+    fx.setup_model(
+        &[
+            ("a.md", "کتاب ایرج در تهران زندگی می‌کرد.\n"),
+            ("a2.md", "کتاب ایرج در تهران زندگی می‌کرد و می‌خندید.\n"),
+            ("c.md", "کتاب دکتر در مشهد ساکن بود.\n"),
+        ],
+        r#"{"entities":[],"relations":[
+            {"subject":"ایرج","predicate":"زندگی می‌کند در","object":"تهران","evidence":"ایرج در تهران زندگی می‌کرد"},
+            {"subject":"آقای ایرج","predicate":"زندگی می‌کند در","object":"تهران","evidence":"آقای ایرج در تهران زندگی می‌کرد"},
+            {"subject":"دکتر","predicate":"ساکن است در","object":"مشهد","evidence":"دکتر در مشهد ساکن بود"}
+        ]}"#,
+    );
+    let lives = fx.accept_relation("ایرج", "زندگی می‌کند در");
+    // دکتر's relation is rejected: splitting onto that triple must
+    // not resurrect it.
+    let doctor = fx
+        .ws
+        .relation_candidates(Some(ReviewState::Unreviewed))
+        .unwrap()
+        .into_iter()
+        .find(|candidate| candidate.subject_name == "دکتر")
+        .unwrap();
+    fx.ws
+        .reject_relation_candidate(doctor.id, &judgement())
+        .unwrap();
+
+    let detail = fx.ws.relation_detail(lives).unwrap().unwrap();
+    assert_eq!(detail.evidence.len(), 2, "{:?}", detail.evidence);
+    let in_a2: Vec<_> = detail
+        .evidence
+        .iter()
+        .filter(|evidence| evidence.document_path.as_str() == "a2.md")
+        .map(|evidence| RelationEvidenceId::from_stored(evidence.id).unwrap())
+        .collect();
+    assert_eq!(in_a2.len(), 1);
+    let all: Vec<_> = detail
+        .evidence
+        .iter()
+        .map(|evidence| RelationEvidenceId::from_stored(evidence.id).unwrap())
+        .collect();
+
+    // Split-none, split-all, a rejected triple, the same triple, and
+    // an unknown evidence row are all refused; nothing moves.
+    for (subject, predicate, object, moved) in [
+        ("آقای ایرج", "زندگی می‌کند در", "تهران", &[][..]),
+        ("آقای ایرج", "زندگی می‌کند در", "تهران", &all[..]),
+        ("دکتر", "ساکن است در", "مشهد", &in_a2[..]),
+        ("ایرج", "زندگی می‌کند در", "تهران", &in_a2[..]),
+    ] {
+        assert!(
+            fx.ws
+                .split_relation(lives, subject, predicate, object, moved, &judgement())
+                .is_err(),
+            "{subject} — {predicate} — {object}"
+        );
+    }
+    assert!(fx
+        .ws
+        .split_relation(
+            lives,
+            "آقای ایرج",
+            "زندگی می‌کند در",
+            "تهران",
+            &[RelationEvidenceId::from_stored(9999).unwrap()],
+            &judgement()
+        )
+        .is_err());
+    assert_eq!(
+        fx.ws
+            .relation_detail(lives)
+            .unwrap()
+            .unwrap()
+            .evidence
+            .len(),
+        2
+    );
+
+    // Move a2.md's evidence onto a fresh accepted relation.
+    let (branch, link) = fx
+        .ws
+        .split_relation(
+            lives,
+            "آقای ایرج",
+            "زندگی می‌کند در",
+            "تهران",
+            &in_a2,
+            &judgement(),
+        )
+        .unwrap();
+    assert_eq!(link.kind().as_str(), "split");
+    let original = fx.ws.relation_detail(lives).unwrap().unwrap();
+    assert_eq!(original.evidence.len(), 1);
+    assert_eq!(original.evidence[0].document_path.as_str(), "a.md");
+    let split = fx.ws.relation_detail(branch.id()).unwrap().unwrap();
+    assert_eq!(split.evidence.len(), 1);
+    assert_eq!(split.evidence[0].document_path.as_str(), "a2.md");
+    assert!(split.evidence[0].evidence_text.contains("ایرج"));
+    for detail in [&original, &split] {
+        assert_eq!(detail.links.len(), 1);
+        assert_eq!(detail.judgements.len(), 1);
+        assert_eq!(detail.judgements[0].kind().as_str(), "split");
+    }
+    assert_eq!(original.links[0].other_subject, "آقای ایرج");
+    assert_eq!(split.links[0].other_subject, "ایرج");
+    // A split link cannot be unmerged.
+    assert!(fx.ws.unmerge_relation(link.id(), &judgement()).is_err());
+
+    // Counts follow the move.
+    let counts: Vec<(String, usize)> = fx
+        .ws
+        .relations()
+        .unwrap()
+        .iter()
+        .map(|record| (record.relation.subject().to_string(), record.evidence_count))
+        .collect();
+    assert!(counts.contains(&("ایرج".to_string(), 1)), "{counts:?}");
+    assert!(counts.contains(&("آقای ایرج".to_string(), 1)), "{counts:?}");
+
+    // Extraction afterwards: a new note with the split triple absorbs
+    // into the split relation — no pending candidate, no duplicate.
+    fx.write("a3.md", "کتاب آقای ایرج در تهران زندگی می‌کرد.\n");
+    fx.ingest();
+    fx.ws.extract_entities().unwrap();
+    let pending = fx
+        .ws
+        .relation_candidates(Some(ReviewState::Unreviewed))
+        .unwrap();
+    assert!(
+        !pending
+            .iter()
+            .any(|candidate| candidate.subject_name == "آقای ایرج"),
+        "split triple resurfaced: {pending:?}"
+    );
+    assert_eq!(fx.ws.relations().unwrap().len(), 2);
+    let split = fx.ws.relation_detail(branch.id()).unwrap().unwrap();
+    assert!(
+        split
+            .evidence
+            .iter()
+            .any(|evidence| evidence.document_path.as_str() == "a3.md"),
+        "new evidence absorbed into the split relation: {:?}",
+        split.evidence
+    );
+}
+
+#[test]
+fn extraction_absorbs_the_edited_predicate_of_an_accepted_relation() {
+    // The author edits the predicate at accept time (DEC-023); the
+    // model later proposing the edited wording is the same accepted
+    // relation, not a new candidate to judge again.
+    let fx = Fx::new();
+    fx.setup_model(
+        &[("a.md", "کتاب ایرج در تهران زندگی می‌کرد.\n")],
+        r#"{"entities":[],"relations":[
+            {"subject":"ایرج","predicate":"زندگی می‌کند در","object":"تهران","evidence":"ایرج در تهران زندگی می‌کرد"},
+            {"subject":"ایرج","predicate":"ساکن است در","object":"تهران","evidence":"ایرج در تهران زندگی می‌کرد"}
+        ]}"#,
+    );
+    let candidate = fx
+        .ws
+        .relation_candidates(Some(ReviewState::Unreviewed))
+        .unwrap()
+        .into_iter()
+        .find(|candidate| candidate.predicate == "زندگی می‌کند در")
+        .unwrap();
+    fx.ws
+        .accept_relation_candidate(candidate.id, Some("ساکن است در".to_string()), &judgement())
+        .unwrap();
+    // The model's own «ساکن است در» candidate queued beside it; the
+    // author rejects that duplicate. The accepted relation still
+    // absorbs later evidence for its triple: rejection stops
+    // queueing, it does not starve an accepted record.
+    let duplicate = fx
+        .ws
+        .relation_candidates(Some(ReviewState::Unreviewed))
+        .unwrap()
+        .into_iter()
+        .find(|candidate| candidate.predicate == "ساکن است در")
+        .unwrap();
+    fx.ws
+        .reject_relation_candidate(duplicate.id, &judgement())
+        .unwrap();
+    fx.write("b.md", "کتاب ایرج در تهران زندگی می‌کرد و کتاب می‌خواند.\n");
+    fx.ingest();
+    fx.ws.extract_entities().unwrap();
+    let pending = fx
+        .ws
+        .relation_candidates(Some(ReviewState::Unreviewed))
+        .unwrap();
+    assert!(
+        pending.is_empty(),
+        "edited predicate re-queued: {pending:?}"
+    );
+    assert_eq!(fx.ws.relations().unwrap().len(), 1);
+    assert_eq!(
+        fx.relation_filter_paths("ساکن است در"),
+        vec!["a.md", "b.md"]
+    );
+}

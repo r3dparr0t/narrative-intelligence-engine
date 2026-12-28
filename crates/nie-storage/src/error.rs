@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use nie_domain::{
     BlockId, BlockTreeError, DocumentId, EntityCandidateId, EntityId, EntityLinkId, HypothesisId,
     MembershipCandidateId, MembershipId, MentionId, MotifCandidateId, MotifId, MotifLinkId,
-    OccurrenceId, RelationCandidateId, RevisionId, SourceRootId, StoryId, StoryLinkId,
+    OccurrenceId, RelationCandidateId, RelationEvidenceId, RelationId, RelationLinkId, RevisionId,
+    SourceRootId, StoryId, StoryLinkId,
 };
 
 use crate::blob::BlobError;
@@ -132,6 +133,21 @@ pub enum StoreError {
     /// A motif candidate is not in the store.
     #[error("motif candidate {0} is not in the store")]
     UnknownMotifCandidate(MotifCandidateId),
+    /// An accepted relation is not in the store (DEC-032: only
+    /// accepted relations merge, so a candidate id is unknown here).
+    #[error("relation {0} is not in the store")]
+    UnknownRelation(RelationId),
+    /// A relation merge/split link is not in the store (DEC-032).
+    #[error("relation link {0} is not in the store")]
+    UnknownRelationLink(RelationLinkId),
+    /// A relation evidence row is not in the store (DEC-032).
+    #[error("relation evidence {0} is not in the store")]
+    UnknownRelationEvidence(RelationEvidenceId),
+    /// The relation judgement does not fit the current records
+    /// (already merged, a split that moves nothing or everything,
+    /// onto a rejected or accepted triple, ...).
+    #[error("relation judgement refused: {0}")]
+    InvalidRelationOperation(String),
     /// No live document of the active vault sits under this source
     /// (DEC-031: a source is a top-level folder, or `.` for the root).
     #[error("source {0} has no live documents in this vault")]

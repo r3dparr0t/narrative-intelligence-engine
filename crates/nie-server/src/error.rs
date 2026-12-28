@@ -139,6 +139,18 @@ impl From<WorkspaceError> for ApiError {
             WorkspaceError::App(AppError::Store(StoreError::UnknownMotifCandidate(_))) => {
                 Self::new(StatusCode::NOT_FOUND, "unknown_motif_candidate", message)
             }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownRelation(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_relation", message)
+            }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownRelationLink(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_relation_link", message)
+            }
+            WorkspaceError::App(AppError::Store(StoreError::UnknownRelationEvidence(_))) => {
+                Self::new(StatusCode::NOT_FOUND, "unknown_relation_evidence", message)
+            }
+            WorkspaceError::App(AppError::Store(StoreError::InvalidRelationOperation(_))) => {
+                Self::new(StatusCode::CONFLICT, "relation_conflict", message)
+            }
             WorkspaceError::App(AppError::Store(StoreError::InvalidMotifOperation(_))) => {
                 Self::new(StatusCode::CONFLICT, "motif_conflict", message)
             }
