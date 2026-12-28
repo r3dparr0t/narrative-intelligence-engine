@@ -409,6 +409,21 @@ const CATALOGS = {
     "story_add_member_pick": "Pick a note…",
     "story_no_documents": "No notes to pick yet; run an analysis first.",
     "story_documents_truncated": "Only the first notes are listed.",
+    "story_add_member_whole": "The whole note",
+    "story_add_member_block": "One block of the note",
+    "story_block_pick": "Pick a block…",
+    "story_no_blocks": "This note has no blocks to pick.",
+    "story_blocks_truncated": "Only the first blocks are listed.",
+    "story_block_under": "under the heading {heading}",
+    "story_block_add_confirm": "Add this block of {path} to the story {label} as {role}? The membership binds to this exact block of the current text; if the note is edited and re-analysed, it is not moved silently — you can remove it and add the new block. Nothing is deleted.",
+    "block_kind_heading": "heading",
+    "block_kind_paragraph": "paragraph",
+    "block_kind_list_item": "list item",
+    "block_kind_quote": "quote",
+    "block_kind_code": "code block",
+    "block_kind_frontmatter": "frontmatter",
+    "block_kind_thematic_break": "separator",
+    "block_kind_unparsed": "unparsed",
     "story_merge": "Merge",
     "story_merge_pick": "Merge with…",
     "story_merge_confirm": "Merge the stories {label} and {other}? Both stories and all their members stay; they are linked as one narrative, search covers both, and you can unmerge later. Nothing is deleted.",
@@ -732,6 +747,21 @@ const CATALOGS = {
     "story_add_member_pick": "یادداشتی انتخاب کنید…",
     "story_no_documents": "هنوز یادداشتی برای انتخاب نیست؛ اول تحلیل را اجرا کنید.",
     "story_documents_truncated": "فقط نخستین یادداشت‌ها فهرست شده‌اند.",
+    "story_add_member_whole": "کل یادداشت",
+    "story_add_member_block": "یک بلوک از یادداشت",
+    "story_block_pick": "بلوکی انتخاب کنید…",
+    "story_no_blocks": "این یادداشت بلوکی برای انتخاب ندارد.",
+    "story_blocks_truncated": "فقط نخستین بلوک‌ها فهرست شده‌اند.",
+    "story_block_under": "زیر تیتر «{heading}»",
+    "story_block_add_confirm": "این بلوک از {path} با نقش {role} به داستان {label} افزوده شود؟ عضویت به همین بلوک از متن فعلی بسته می‌شود؛ اگر یادداشت ویرایش و دوباره تحلیل شود، خودبه‌خود جابه‌جا نمی‌شود؛ می‌توانید برش دارید و بلوک تازه را اضافه کنید. هیچ چیزی حذف نمی‌شود.",
+    "block_kind_heading": "تیتر",
+    "block_kind_paragraph": "بند",
+    "block_kind_list_item": "مورد فهرست",
+    "block_kind_quote": "نقل‌قول",
+    "block_kind_code": "بلوک کد",
+    "block_kind_frontmatter": "فرانت‌متر",
+    "block_kind_thematic_break": "جداکننده",
+    "block_kind_unparsed": "تجزیه‌نشده",
     "story_merge": "یکی کردن",
     "story_merge_pick": "یکی کردن با…",
     "story_merge_confirm": "داستان‌های {label} و {other} یکی شوند؟ هر دو داستان و همهٔ اعضایشان می‌مانند؛ به‌عنوان یک روایت به هم پیوند می‌خورند، جست‌وجو هر دو را پوشش می‌دهد و بعداً می‌توانید جدایشان کنید. هیچ چیزی حذف نمی‌شود.",
@@ -1712,20 +1742,91 @@ function renderStoryDetail(story, detail) {
   }
   picker.disabled = documents.length === 0;
   addRow.appendChild(picker);
+  // The whole note, or one of its blocks (DEC-030).
+  const scope = document.createElement("select");
+  scope.className = "story-decide";
+  for (const [value, key] of [["whole", "story_add_member_whole"],
+                              ["block", "story_add_member_block"]]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = t(key);
+    scope.appendChild(option);
+  }
+  addRow.appendChild(scope);
   const addRole = roleSelect("primary");
   addRow.appendChild(addRole);
   const add = document.createElement("button");
   add.type = "button";
   add.className = "story-decide";
   add.textContent = t("story_add_member");
-  add.addEventListener("click", () => act(async () => {
-    if (!picker.value) return;
-    await api("POST", "/api/stories/" + story.id + "/memberships",
-      { document_id: picker.value, role: addRole.value });
-    await refreshStories();
-  }));
   addRow.appendChild(add);
   box.appendChild(addRow);
+  // The block list for the picked note, shown only in block scope.
+  const blockRow = document.createElement("div");
+  blockRow.className = "row";
+  const blockPicker = document.createElement("select");
+  blockPicker.className = "grow story-decide";
+  blockRow.appendChild(blockPicker);
+  blockRow.style.display = "none";
+  box.appendChild(blockRow);
+  const blocksNote = document.createElement("p");
+  blocksNote.className = "muted";
+  blocksNote.style.display = "none";
+  box.appendChild(blocksNote);
+  async function loadBlocks() {
+    blockPicker.innerHTML = "";
+    blocksNote.style.display = "none";
+    if (scope.value !== "block" || !picker.value) {
+      blockRow.style.display = "none";
+      return;
+    }
+    const answer = await api("GET", "/api/documents/" + picker.value + "/blocks");
+    blockRow.style.display = "";
+    const hint = document.createElement("option");
+    hint.value = "";
+    hint.textContent = answer.blocks.length === 0
+      ? t("story_no_blocks") : t("story_block_pick");
+    blockPicker.appendChild(hint);
+    for (const block of answer.blocks) {
+      const option = document.createElement("option");
+      option.value = String(block.block_id);
+      const kind = CATALOGS[lang]["block_kind_" + block.kind] || block.kind;
+      const preview = block.preview.replace(/\s+/g, " ").trim() +
+        (block.preview_truncated ? "…" : "");
+      option.textContent = kind +
+        (block.heading && block.kind !== "heading"
+          ? " · " + t("story_block_under", { heading: block.heading }) : "") +
+        " · " + preview;
+      blockPicker.appendChild(option);
+    }
+    blockPicker.disabled = answer.blocks.length === 0 ||
+      Boolean(state && (state.locked || extracting));
+    if (answer.truncated) {
+      blocksNote.textContent = t("story_blocks_truncated");
+      blocksNote.style.display = "";
+    }
+  }
+  picker.addEventListener("change", () => act(loadBlocks));
+  scope.addEventListener("change", () => act(loadBlocks));
+  add.addEventListener("click", () => act(async () => {
+    if (!picker.value) return;
+    if (scope.value === "block") {
+      if (!blockPicker.value) return;
+      const picked = documents.find(
+        (document_) => document_.document_id === picker.value);
+      if (!confirm(t("story_block_add_confirm", {
+        path: picked ? picked.path : "",
+        label: story.label,
+        role: t("role_" + addRole.value),
+      }))) return;
+      await api("POST", "/api/stories/" + story.id + "/memberships",
+        { block_id: Number(blockPicker.value), role: addRole.value });
+    } else {
+      await api("POST", "/api/stories/" + story.id + "/memberships",
+        { document_id: picker.value, role: addRole.value });
+    }
+    await refreshStories();
+  }));
   if (documentsAnswer && documentsAnswer.truncated) {
     const note = document.createElement("p");
     note.className = "muted";

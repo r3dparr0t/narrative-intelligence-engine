@@ -566,3 +566,37 @@ fn the_entities_card_has_the_merge_split_workflow() {
         assert!(PAGE.contains(word), "no Persian merge/split wording {word}");
     }
 }
+
+#[test]
+fn the_stories_card_has_the_block_picker() {
+    // DEC-030: after picking a note, the whole note or one of its
+    // blocks can join the story, with kind and preview shown.
+    assert!(
+        PAGE.contains("/blocks"),
+        "the page never asks for a document's blocks"
+    );
+    for key in [
+        "story_add_member_whole",
+        "story_add_member_block",
+        "story_block_pick",
+        "story_no_blocks",
+        "story_blocks_truncated",
+        "story_block_add_confirm",
+        "block_kind_heading",
+        "block_kind_paragraph",
+        "block_kind_list_item",
+        "block_kind_quote",
+        "block_kind_code",
+        "block_kind_frontmatter",
+        "block_kind_thematic_break",
+        "block_kind_unparsed",
+    ] {
+        assert!(PAGE.contains(&format!("\"{key}\"")), "no catalog key {key}");
+    }
+    for word in ["کل یادداشت", "یک بلوک از یادداشت", "بند"] {
+        assert!(
+            PAGE.contains(word),
+            "no Persian block-picker wording {word}"
+        );
+    }
+}

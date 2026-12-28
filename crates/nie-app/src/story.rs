@@ -8,9 +8,9 @@
 use std::collections::{HashMap, HashSet};
 
 use nie_domain::{
-    BlockId, DocumentId, DocumentLifecycle, JudgementKind, MembershipId, MembershipRole,
-    MembershipTarget, Story, StoryError, StoryId, StoryJudgement, StoryLink, StoryLinkId,
-    StoryLinkKind, StoryMembership,
+    BlockId, DecodedSource, DocumentId, DocumentLifecycle, JudgementKind, MembershipId,
+    MembershipRole, MembershipTarget, Story, StoryError, StoryId, StoryJudgement, StoryLink,
+    StoryLinkId, StoryLinkKind, StoryMembership,
 };
 use nie_storage::StoredBlock;
 
@@ -139,6 +139,32 @@ pub struct DocumentChoice {
     /// Its vault-relative path.
     pub path: String,
 }
+
+/// One top-level block the author can pick as a member (DEC-030), from
+/// the document's stored parse of its active revision. The preview is
+/// the block's exact source text, trimmed and capped; the cap is
+/// reported, never silent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockChoice {
+    /// Its stored identity; a membership binds to this parse's block
+    /// and is never silently re-pointed after a re-parse (DEC-018).
+    pub block_id: BlockId,
+    /// Block type text (`heading`, `paragraph`, ...).
+    pub kind: String,
+    /// The nearest heading above it, as a label, when there is one.
+    pub heading: Option<String>,
+    /// Exact source text of the block, trimmed, capped for display.
+    pub preview: String,
+    /// Whether the preview cap cut the block's text.
+    pub preview_truncated: bool,
+    /// Raw byte range in the active revision.
+    pub raw_start: i64,
+    /// Raw byte range end.
+    pub raw_end: i64,
+}
+
+/// How much of a block's exact text the picker shows (DEC-030).
+const BLOCK_PREVIEW_CHARS: usize = 280;
 
 /// A story with its current memberships and the stories it is merged with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -578,5 +604,94 @@ impl App {
     /// membership targets.
     pub fn document_blocks(&self, document: DocumentId) -> Result<Vec<StoredBlock>, AppError> {
         Ok(self.store().blocks_of_document(document)?)
+    }
+
+    /// Top-level blocks of a document the author can pick as members
+    /// (DEC-030), in document order, capped; the flag says the cap hid
+    /// some. `None` when the document is unknown — never an empty list
+    /// pretending the note has no blocks. Blank runs and the BOM
+    /// preamble are not offered: they carry no text to belong. Inline
+    /// children (wikilinks, tags) are not offered either; their parent
+    /// block is the member. The blocks come from the latest stored
+    /// parse of the active revision, so a membership made from this
+    /// list binds to exactly the block shown (DEC-018).
+    pub fn document_block_choices(
+        &self,
+        document: DocumentId,
+        cap: usize,
+    ) -> Result<Option<(Vec<BlockChoice>, bool)>, AppError> {
+        let mut found = None;
+        for root in self.store().roots()? {
+            for stored in self.store().documents(root.source_root_id)? {
+                if stored.document_id == document {
+                    found = Some(stored);
+                }
+            }
+        }
+        let Some(stored) = found else {
+            return Ok(None);
+        };
+        let blocks: Vec<StoredBlock> = self
+            .store()
+            .blocks_of_document(document)?
+            .into_iter()
+            .filter(|block| {
+                block.parent_block_id.is_none()
+                    && block.block_type != "blank"
+                    && block.block_type != "preamble"
+            })
+            .collect();
+        // Exact previews from the stored bytes; a revision whose bytes
+        // are not kept (undecodable, too large) has no blocks to offer.
+        let source = self
+            .store()
+            .raw_bytes(stored.active_revision)
+            .ok()
+            .and_then(|raw| DecodedSource::decode(raw).ok());
+        let text_of = |block: &StoredBlock| -> String {
+            let Some(source) = &source else {
+                return String::new();
+            };
+            let span = source.raw_span(block.raw_start.max(0) as u64, block.raw_end.max(0) as u64);
+            match span.and_then(|span| source.text_of_raw(span).map(str::to_string)) {
+                Ok(text) => text.trim().to_string(),
+                Err(_) => String::new(),
+            }
+        };
+        let mut choices = Vec::new();
+        let mut heading: Option<String> = None;
+        for block in &blocks {
+            let text = text_of(block);
+            if block.block_type == "heading" {
+                // The heading's own context is the heading above it;
+                // later blocks carry this one as their label.
+                choices.push((block, text.clone(), heading.clone()));
+                let label = text.trim_start_matches('#').trim().to_string();
+                if !label.is_empty() {
+                    heading = Some(label);
+                }
+            } else {
+                choices.push((block, text, heading.clone()));
+            }
+        }
+        let truncated = choices.len() > cap;
+        let choices = choices
+            .into_iter()
+            .take(cap)
+            .map(|(block, text, heading)| {
+                let preview_truncated = text.chars().count() > BLOCK_PREVIEW_CHARS;
+                let preview: String = text.chars().take(BLOCK_PREVIEW_CHARS).collect();
+                BlockChoice {
+                    block_id: block.block_id,
+                    kind: block.block_type.clone(),
+                    heading,
+                    preview: preview.trim_end().to_string(),
+                    preview_truncated,
+                    raw_start: block.raw_start,
+                    raw_end: block.raw_end,
+                }
+            })
+            .collect();
+        Ok(Some((choices, truncated)))
     }
 }

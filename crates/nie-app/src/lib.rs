@@ -41,8 +41,8 @@ pub use settings::{
     SettingsError, DEFAULT_PORT, MIN_PORT, SETTINGS_FILE,
 };
 pub use story::{
-    DocumentChoice, HumanJudgement, MembershipDetail, StoryCandidate, StoryDetail, StoryLinkDetail,
-    StoryView,
+    BlockChoice, DocumentChoice, HumanJudgement, MembershipDetail, StoryCandidate, StoryDetail,
+    StoryLinkDetail, StoryView,
 };
 pub use workspace::{Workspace, WorkspaceError};
 

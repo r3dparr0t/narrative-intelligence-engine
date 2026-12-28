@@ -337,12 +337,36 @@ impl Store {
 
     /// Add a membership by a recorded judgement. The story and the target
     /// document/block must exist; the role is registered by construction (ST2).
+    /// A target that is already a current member of the same story is
+    /// refused (DEC-030) — change its role or remove it instead; the
+    /// same target in another story stays allowed (ST3), and a removed
+    /// (superseded) membership never blocks adding it again.
     pub fn add_membership(
         &mut self,
         membership: &StoryMembership,
         judgement: &StoryJudgement,
     ) -> Result<(), StoreError> {
         let tx = self.connection.transaction()?;
+        require_story(&tx, membership.story_id())?;
+        require_target(&tx, membership.target())?;
+        let (document_id, block_id) = match membership.target() {
+            MembershipTarget::Document(document) => (Some(document.as_uuid().to_string()), None),
+            MembershipTarget::Block(block) => (None, Some(block.as_stored())),
+        };
+        let already: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM story_membership
+                 WHERE story_id = ?1 AND superseded_by_judgement IS NULL
+                   AND document_id IS ?2 AND block_id IS ?3",
+                params![story_text(membership.story_id()), document_id, block_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if already.is_some() {
+            return Err(invalid(
+                "this note or block is already a member of the story",
+            ));
+        }
         insert_judgement(&tx, judgement)?;
         insert_membership(&tx, membership)?;
         tx.commit()?;

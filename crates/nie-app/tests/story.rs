@@ -467,3 +467,112 @@ fn membership_removed_and_role_changed_by_judgement_supersede_not_delete() {
     let paths: Vec<&str> = documents.iter().map(|d| d.path.as_str()).collect();
     assert_eq!(paths, ["a.md", "b.md"]);
 }
+
+#[test]
+fn document_block_choices_list_top_level_blocks_with_exact_previews() {
+    // DEC-030: the picker lists a document's top-level blocks from its
+    // stored parse — kind, heading context, exact preview — and adding
+    // the same block to the same story twice is refused.
+    let long = "سایه ".repeat(80);
+    let text = format!(
+        "# کاتب\n\nایرج وارد اتاق شد و [[پزشک]] را دید.\n\n## بخش دوم\n\n{long}\n\n- یک مورد\n"
+    );
+    let mut fx = Fx::new(&[("a.md", &text)]);
+    let document = fx.document("a.md");
+    let (blocks, truncated) = fx
+        .app
+        .document_block_choices(document, 500)
+        .unwrap()
+        .expect("a known document");
+    assert!(!truncated);
+    let kinds: Vec<&str> = blocks.iter().map(|b| b.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        ["heading", "paragraph", "heading", "paragraph", "list_item"],
+        "top-level only: no blanks, no inline wikilink children"
+    );
+    assert_eq!(blocks[0].preview, "# کاتب");
+    assert_eq!(blocks[0].heading, None);
+    assert_eq!(blocks[1].preview, "ایرج وارد اتاق شد و [[پزشک]] را دید.");
+    assert_eq!(blocks[1].heading.as_deref(), Some("کاتب"));
+    assert!(!blocks[1].preview_truncated);
+    assert_eq!(blocks[3].heading.as_deref(), Some("بخش دوم"));
+    assert!(blocks[3].preview_truncated, "the long preview is capped");
+    assert!(
+        text.contains(blocks[3].preview.trim()),
+        "the preview is an exact source fragment"
+    );
+    assert!(blocks[1].raw_start < blocks[1].raw_end);
+    // The cap hides blocks honestly.
+    let (capped, truncated) = fx.app.document_block_choices(document, 2).unwrap().unwrap();
+    assert_eq!(capped.len(), 2);
+    assert!(truncated);
+    // An unknown document is None, never an empty list.
+    assert!(fx
+        .app
+        .document_block_choices(
+            DocumentId::parse("00000000-0000-0000-0000-000000000099").unwrap(),
+            500
+        )
+        .unwrap()
+        .is_none());
+
+    // The same block twice in one story is refused; another story may
+    // still take it (ST3), and after removal it can be added again.
+    let story = fx.app.create_story("کاتب", None, &judgement()).unwrap();
+    let other = fx.app.create_story("قاب", None, &judgement()).unwrap();
+    let block = blocks[1].block_id;
+    let member = fx
+        .app
+        .add_membership(
+            story.id(),
+            MembershipTarget::Block(block),
+            MembershipRole::Primary,
+            &judgement(),
+        )
+        .unwrap();
+    assert!(fx
+        .app
+        .add_membership(
+            story.id(),
+            MembershipTarget::Block(block),
+            MembershipRole::Frame,
+            &judgement(),
+        )
+        .is_err());
+    fx.app
+        .add_membership(
+            other.id(),
+            MembershipTarget::Block(block),
+            MembershipRole::Frame,
+            &judgement(),
+        )
+        .unwrap();
+    fx.app.remove_membership(member.id(), &judgement()).unwrap();
+    fx.app
+        .add_membership(
+            story.id(),
+            MembershipTarget::Block(block),
+            MembershipRole::Excerpt,
+            &judgement(),
+        )
+        .unwrap();
+    // The same document twice is refused the same way.
+    fx.app
+        .add_membership(
+            story.id(),
+            MembershipTarget::Document(document),
+            MembershipRole::Parallel,
+            &judgement(),
+        )
+        .unwrap();
+    assert!(fx
+        .app
+        .add_membership(
+            story.id(),
+            MembershipTarget::Document(document),
+            MembershipRole::Primary,
+            &judgement(),
+        )
+        .is_err());
+}

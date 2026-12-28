@@ -2397,3 +2397,156 @@ async fn entities_and_motifs_merge_unmerge_split_by_judgement() {
         (StatusCode::NOT_FOUND, "unknown_motif")
     );
 }
+
+// ---- block-membership picker API (DEC-030) ----------------------------------------------
+
+#[tokio::test]
+async fn document_blocks_are_listed_and_a_block_joins_a_story_by_judgement() {
+    let fx = Fx::new();
+    let vault = fx.base.join("vault-blocks");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(
+        vault.join("a.md"),
+        "# کاتب\n\nایرج سایه را دید.\n\n## بخش دوم\n\nپزشک کتاب را بست.\n",
+    )
+    .unwrap();
+    fs::write(vault.join("b.md"), "# قاب\nمتن سایه\n").unwrap();
+    fx.call(
+        "PUT",
+        "/api/vault",
+        Some(json!({"path": vault.to_str().unwrap()})),
+    )
+    .await;
+    fx.call("POST", "/api/job/start", None).await;
+    assert!(fx.ws.jobs().wait_idle(Duration::from_secs(30)));
+
+    let (_, body) = fx.call("GET", "/api/documents", None).await;
+    let document = body["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["path"] == "a.md")
+        .unwrap()["document_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // The block list: top-level blocks, kind, heading context, preview.
+    let (status, body) = fx
+        .call("GET", &format!("/api/documents/{document}/blocks"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["truncated"], false);
+    let blocks = body["blocks"].as_array().unwrap();
+    let kinds: Vec<&str> = blocks.iter().map(|b| b["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["heading", "paragraph", "heading", "paragraph"]);
+    assert_eq!(blocks[1]["preview"], "ایرج سایه را دید.");
+    assert_eq!(blocks[1]["heading"], "کاتب");
+    assert_eq!(blocks[1]["preview_truncated"], false);
+    assert_eq!(blocks[3]["heading"], "بخش دوم");
+    let block_id = blocks[1]["block_id"].as_i64().unwrap();
+
+    // Unknown and malformed documents are refused, never silent empties.
+    let (status, body) = fx
+        .call(
+            "GET",
+            "/api/documents/00000000-0000-0000-0000-000000000099/blocks",
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "unknown_document")
+    );
+    let (status, body) = fx.call("GET", "/api/documents/iraj/blocks", None).await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+    assert_eq!(body["error"]["field"], "document_id");
+
+    let (_, body) = fx
+        .call(
+            "POST",
+            "/api/stories",
+            Some(json!({"label": "کاتب", "decided_by": "منوچهر"})),
+        )
+        .await;
+    let story = body["story"]["id"].as_str().unwrap().to_string();
+
+    // Anonymous judgement is refused; a named one adds the block.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{story}/memberships"),
+            Some(json!({"block_id": block_id, "role": "primary", "decided_by": "  "})),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{story}/memberships"),
+            Some(json!({"block_id": block_id, "role": "primary", "decided_by": "منوچهر"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["membership"]["block_id"], block_id);
+    let member = body["membership"]["id"].as_str().unwrap().to_string();
+
+    // The same block again is a conflict, not a second membership.
+    let (status, body) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{story}/memberships"),
+            Some(json!({"block_id": block_id, "role": "frame", "decided_by": "منوچهر"})),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::CONFLICT, "story_conflict")
+    );
+
+    // Story-filtered search includes the document, in-block match marked.
+    let query = percent_encode("سایه");
+    let (status, body) = fx
+        .call("GET", &format!("/api/search?q={query}&story={story}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let hits = body["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{body}");
+    assert_eq!(hits[0]["path"], "a.md");
+    assert!(
+        hits[0]["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["in_member_block"] == true),
+        "{body}"
+    );
+
+    // Removal supersedes; detail history shows add and remove judgements.
+    let (status, _) = fx
+        .call(
+            "POST",
+            &format!("/api/stories/{story}/memberships/{member}/remove"),
+            Some(json!({"decided_by": "منوچهر"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = fx.call("GET", &format!("/api/stories/{story}"), None).await;
+    let detail = &body["story"];
+    assert_eq!(detail["memberships"][0]["block_id"], block_id);
+    assert_eq!(detail["memberships"][0]["superseded"], true);
+    let kinds: Vec<&str> = detail["judgements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|j| j["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"add_membership"), "{kinds:?}");
+    assert!(kinds.contains(&"remove_membership"), "{kinds:?}");
+}

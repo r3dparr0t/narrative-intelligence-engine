@@ -16,7 +16,7 @@ use crate::semantic::{
     SearchMode, SearchOutcome, SemanticIndexReport, SemanticModelError, SemanticStatus,
 };
 use crate::settings::{load_or_default, save_settings, Language, Settings, SettingsError};
-use crate::story::{DocumentChoice, HumanJudgement, StoryDetail, StoryView};
+use crate::story::{BlockChoice, DocumentChoice, HumanJudgement, StoryDetail, StoryView};
 use nie_domain::{
     ContinuityJudgement, Entity, EntityCandidateId, EntityId, EntityKind, EntityLink, EntityLinkId,
     HypothesisId, MembershipCandidateId, MembershipId, MembershipRole, MembershipTarget, MentionId,
@@ -666,6 +666,17 @@ impl Workspace {
         cap: usize,
     ) -> Result<(Vec<DocumentChoice>, bool), WorkspaceError> {
         Ok(self.lock().app.document_choices(cap)?)
+    }
+
+    /// Top-level blocks of a document for the block picker (DEC-030).
+    /// Read-only, answers while a job runs; `None` for an unknown
+    /// document.
+    pub fn document_block_choices(
+        &self,
+        document: nie_domain::DocumentId,
+        cap: usize,
+    ) -> Result<Option<(Vec<BlockChoice>, bool)>, WorkspaceError> {
+        Ok(self.lock().app.document_block_choices(document, cap)?)
     }
 
     /// Unmerge by a recorded judgement: the link is superseded (DEC-028).

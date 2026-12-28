@@ -74,6 +74,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/stories/:id/unmerge", post(post_story_unmerge))
         .route("/api/stories/:id/split", post(post_story_split))
         .route("/api/documents", get(get_documents))
+        .route("/api/documents/:id/blocks", get(get_document_blocks))
         .route("/api/hypotheses", get(get_hypotheses))
         .route("/api/hypotheses/:id/accept", post(post_hypothesis_accept))
         .route("/api/hypotheses/:id/reject", post(post_hypothesis_reject))
@@ -999,6 +1000,43 @@ async fn get_documents(State(app): State<AppState>) -> Result<Json<Value>, ApiEr
         "documents": documents.iter().map(|document| json!({
             "document_id": document.document_id.as_uuid().to_string(),
             "path": document.path,
+        })).collect::<Vec<_>>(),
+        "truncated": truncated,
+    })))
+}
+
+/// A document's top-level blocks for the block picker (DEC-030):
+/// read-only, capped at 500 with truncation reported, each preview
+/// the block's exact source text (capped, and the cap reported).
+async fn get_document_blocks(
+    State(app): State<AppState>,
+    axum::extract::Path(document_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let document = nie_app::DocumentId::parse(&document_id).ok_or_else(|| ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid",
+        message: format!("`{document_id}` is not a document id"),
+        field: Some("document_id"),
+    })?;
+    let (blocks, truncated) = app
+        .workspace()
+        .document_block_choices(document, 500)?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "unknown_document",
+                "unknown document",
+            )
+        })?;
+    Ok(Json(json!({
+        "blocks": blocks.iter().map(|block| json!({
+            "block_id": block.block_id.as_stored(),
+            "kind": block.kind,
+            "heading": block.heading,
+            "preview": block.preview,
+            "preview_truncated": block.preview_truncated,
+            "raw_start": block.raw_start,
+            "raw_end": block.raw_end,
         })).collect::<Vec<_>>(),
         "truncated": truncated,
     })))

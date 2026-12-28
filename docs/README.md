@@ -34,6 +34,7 @@ Canonical design documents live here, in git. The Dropbox folder `Narrative-Inte
 | `decisions/DEC-027.md` | Proposed: entity and motif search filters — accepted-only, active-revision evidence, AND with story/role, before the cap in every mode, hits annotated |
 | `decisions/DEC-028.md` | Proposed: story merge/split page UI — expandable detail, member add/remove/role, merge/unmerge/split with confirmations, decision history, schema v8 judgement kinds |
 | `decisions/DEC-029.md` | Proposed: entity and motif merge/split — merge links read through transitively by search, split moves selected evidence by recorded assignment, split labels join the resurface rules, schema v9 |
+| `decisions/DEC-030.md` | Proposed: block-membership picker — whole note or one top-level block with kind, heading context and exact preview; duplicate member refused |
 | `reviews/` | Implementation reviews and their resolutions |
 | `SEARCH_DESIGN.md`, `ROADMAP.md` | Not yet in git. Copy them unchanged from the Dropbox folder |
 
