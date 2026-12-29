@@ -13,14 +13,14 @@ Canonical design documents live here, in git. The Dropbox folder `Narrative-Inte
 | `decisions/DEC-006.md` | Story identity, membership, merge, split |
 | `decisions/DEC-007.md` | Proposed: block-level story membership and revisions |
 | `decisions/DEC-008.md` | Unobserved is not absent (accepted) |
-| `decisions/DEC-009.md` | Proposed: Milestone 0 parser grammar choices and known limits |
+| `decisions/DEC-009.md` | Milestone 0 parser grammar choices and known limits (accepted) |
 | `decisions/DEC-010.md` | Proposed: Milestone 0 storage design |
 | `decisions/DEC-011.md` | Proposed: the composition root `nie-app` |
 | `decisions/DEC-012.md` | Proposed: Ollama discovery and the settings model |
 | `decisions/DEC-013.md` | Proposed: jobs (start, pause, resume, stop) and locking |
 | `decisions/DEC-014.md` | Proposed: the local web server, its guards and the nie program |
 | `decisions/DEC-015.md` | Proposed: the bilingual browser page |
-| `decisions/DEC-016.md` | Proposed: normalization in `nie-normalize`; the search-key policy, version 1 |
+| `decisions/DEC-016.md` | Normalization in `nie-normalize`; the search-key policy, version 1 (accepted) |
 | `decisions/DEC-017.md` | Proposed: lexical search in `nie-search`; in-memory inverted index, Tantivy deferred |
 | `decisions/DEC-018.md` | Proposed: Story tables — schema v2, the judgement gate, supersede-never-delete |
 | `decisions/DEC-019.md` | Proposed: human judgement on continuity hypotheses — schema v3, superseding decisions, the resurface key |
@@ -35,7 +35,7 @@ Canonical design documents live here, in git. The Dropbox folder `Narrative-Inte
 | `decisions/DEC-028.md` | Proposed: story merge/split page UI — expandable detail, member add/remove/role, merge/unmerge/split with confirmations, decision history, schema v8 judgement kinds |
 | `decisions/DEC-029.md` | Proposed: entity and motif merge/split — merge links read through transitively by search, split moves selected evidence by recorded assignment, split labels join the resurface rules, schema v9 |
 | `decisions/DEC-030.md` | Proposed: block-membership picker — whole note or one top-level block with kind, heading context and exact preview; duplicate member refused |
-| `decisions/DEC-031.md` | Proposed: source, relation-type, date and review-state search filters — top-level folder, accepted predicate, file modified time, judgement still owed |
+| `decisions/DEC-031.md` | Source, relation-type, date and review-state search filters — top-level folder, accepted predicate, file modified time, judgement still owed (accepted) |
 | `decisions/DEC-032.md` | Proposed: relation merge and split — record-level merge read through transitively by the relation-type filter, split moves selected evidence by recorded assignment, split triples join the resurface rules, schema v10 |
 | `reviews/` | Implementation reviews and their resolutions |
 | `SEARCH_DESIGN.md`, `ROADMAP.md` | Not yet in git. Copy them unchanged from the Dropbox folder |
