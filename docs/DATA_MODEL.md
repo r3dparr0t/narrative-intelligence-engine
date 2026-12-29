@@ -97,7 +97,7 @@ A `ContinuityHypothesis` is a candidate link between an earlier and a later docu
 - `review_state` (`unreviewed`, `accepted`, `rejected`, `needs_more_evidence`);
 - `provenance` (run and the rule that proposed it).
 
-A `DocumentContinuity` is the human judgement that accepts one. It links the two `DocumentId`s and never merges them. A rejection is stored as well and keeps the same hypothesis from resurfacing. Milestone 0 never produces `move_and_edit`, because no similarity measure is configured (DEC-002). Implemented (DEC-019, proposed) as schema v3: judgements live in `continuity_judgement` (decision, who, why, superseded judgement, when), the hypothesis row's `review_state` is the current decision, and the resurface key is the ordered document pair plus kind.
+A `DocumentContinuity` is the human judgement that accepts one. It links the two `DocumentId`s and never merges them. A rejection is stored as well and keeps the same hypothesis from resurfacing. Milestone 0 never produces `move_and_edit`, because no similarity measure is configured (DEC-002). Implemented (DEC-019) as schema v3: judgements live in `continuity_judgement` (decision, who, why, superseded judgement, when), the hypothesis row's `review_state` is the current decision, and the resurface key is the ordered document pair plus kind.
 
 ### 2.3 ParsedBlock
 
@@ -317,7 +317,7 @@ Suggested records:
 - `pattern_evidence`.
 
 A pattern candidate should state its detection basis: repeated phrase, semantic cluster, parallel scene structure, recurring object, role inversion, mirrored event, or another explicit pattern type.
-Implemented (DEC-024, proposed) as schema v6: `motif`, `motif_candidate` (with its merged detection basis: recurrence counts and score, model name, frontmatter flag), `motif_occurrence` (exact fragments with provenance, stored ones capped, total recorded) and `motif_candidate_judgement`. Recurrence is distinctive normalized phrases (n = 2..4) in at least two documents and not most of the vault; frontmatter motif keys and validated model proposals merge on the normalized label; only a recorded human judgement accepts, and a rejected label does not resurface. Semantic clusters and structural patterns are not implemented.
+Implemented (DEC-024) as schema v6: `motif`, `motif_candidate` (with its merged detection basis: recurrence counts and score, model name, frontmatter flag), `motif_occurrence` (exact fragments with provenance, stored ones capped, total recorded) and `motif_candidate_judgement`. Recurrence is distinctive normalized phrases (n = 2..4) in at least two documents and not most of the vault; frontmatter motif keys and validated model proposals merge on the normalized label; only a recorded human judgement accepts, and a rejected label does not resurface. Semantic clusters and structural patterns are not implemented.
 
 ## 7. Contradictions and unreliable narration
 
@@ -390,7 +390,7 @@ Join candidates to the relevant entities, documents, relations, and evidence. A 
 - Keep the raw bytes of every revision in a content-addressed blob store keyed by `content_hash`; the database holds the reference.
 - Add a unique constraint on `(document_id, content_hash)` for revisions.
 - Keep the database outside every configured vault root *(contract R2)*.
-- Implemented (DEC-025, proposed) as schema v7: `embedding_chunk`, the derived vector index for semantic retrieval — exact fragment, document/revision/block provenance, raw and decoded ranges, chunk-text hash, embedding model, dimension, and the vector as little-endian f32. Rows are never deleted; a changed revision, tombstoned document or different model makes a row stale and the query ignores it. The database stays coherent without this table.
+- Implemented (DEC-025) as schema v7: `embedding_chunk`, the derived vector index for semantic retrieval — exact fragment, document/revision/block provenance, raw and decoded ranges, chunk-text hash, embedding model, dimension, and the vector as little-endian f32. Rows are never deleted; a changed revision, tombstoned document or different model makes a row stale and the query ignores it. The database stays coherent without this table.
 
 ## 10. Graph projection
 
@@ -412,7 +412,7 @@ The graph UI must allow hiding inferred edges, showing only explicit links, or i
 
 Story is a first-class identity with stable `StoryId`, multi-role memberships,
 and human-judgement-only merge and split. See DEC-006 for the full model.
-Implemented (DEC-018, proposed) as schema v2: `story`, `story_membership`
+Implemented (DEC-018) as schema v2: `story`, `story_membership`
 (exactly one of `document_id`/`block_id`, registered role), `story_link`
 (merge/split) and `story_judgement` — every story write carries its judgement
 row, and rows are superseded, never deleted.

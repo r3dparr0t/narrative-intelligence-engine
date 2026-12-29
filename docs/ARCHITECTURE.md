@@ -98,14 +98,14 @@ Subdomains should be logically separated even if initially implemented in one cr
 
 A narrative relation should have a defined type and semantics. “Appears in same document” is a co-occurrence observation, not proof of friendship, causality, or shared identity.
 
-Story identity and membership (DEC-006) are implemented (DEC-018, proposed):
+Story identity and membership (DEC-006) are implemented (DEC-018):
 `story`, `story_membership`, `story_link` and `story_judgement` tables in
 `nie-storage`, domain types in `nie-domain`, operations in `nie-app`. Only a
 recorded human judgement creates a story, membership, merge or split;
 co-occurrence and candidates never write these records directly, and rows are
 superseded, never deleted.
 
-Human judgement on continuity hypotheses is implemented (DEC-019, proposed):
+Human judgement on continuity hypotheses is implemented (DEC-019):
 the pending queue lists each hypothesis with both documents, kind, basis,
 rank and rule; accepting records a named judgement and links the two
 `DocumentId`s without merging them, rejecting is remembered so the
@@ -133,7 +133,7 @@ Autonomous discovery must be conservative. It should prefer “possible connecti
 
 ### 2.7 Search and Retrieval
 
-Tantivy handles lexical retrieval and fielded search. Semantic retrieval is a separate optional layer. (Implemented so far, DEC-017 proposed: lexical search is a derived, rebuildable in-memory inverted index in `nie-search` behind a backend seam, with ZWNJ-aware tokenization over the DEC-016 normalized views and exact-fragment evidence; Tantivy is deferred until corpus size or query needs justify it; the story/role fielded filter is implemented in DEC-021 proposed — current members only, applied before the hit cap, hits annotated with memberships. Semantic retrieval is implemented in DEC-025 proposed: author-triggered embedding indexing of text-block chunks into schema v7, brute-force cosine ranking with exact fragments, and hybrid reciprocal-rank fusion that keeps each signal's score separate. The entity and motif filters are implemented in DEC-027 proposed — accepted entities/motifs only, evidence in the active revision, combined AND with story/role before the hit cap in every mode, hits annotated with the entities and motifs present; source, relation-type, date and review-state filters are implemented in DEC-031 proposed — top-level folder as source, accepted predicate as relation type, the file's recorded modified time as date, and whether a judgement is still owed as review state, AND-composed before the hit cap in every mode.) Retrieval should support hybrid ranking without merging scores in an opaque way.
+Tantivy handles lexical retrieval and fielded search. Semantic retrieval is a separate optional layer. (Implemented so far, DEC-017: lexical search is a derived, rebuildable in-memory inverted index in `nie-search` behind a backend seam, with ZWNJ-aware tokenization over the DEC-016 normalized views and exact-fragment evidence; Tantivy is deferred until corpus size or query needs justify it; the story/role fielded filter is implemented in DEC-021 — current members only, applied before the hit cap, hits annotated with memberships. Semantic retrieval is implemented in DEC-025: author-triggered embedding indexing of text-block chunks into schema v7, brute-force cosine ranking with exact fragments, and hybrid reciprocal-rank fusion that keeps each signal's score separate. The entity and motif filters are implemented in DEC-027 — accepted entities/motifs only, evidence in the active revision, combined AND with story/role before the hit cap in every mode, hits annotated with the entities and motifs present; source, relation-type, date and review-state filters are implemented in DEC-031 proposed — top-level folder as source, accepted predicate as relation type, the file's recorded modified time as date, and whether a judgement is still owed as review state, AND-composed before the hit cap in every mode.) Retrieval should support hybrid ranking without merging scores in an opaque way.
 
 The search API should expose:
 - lexical score;

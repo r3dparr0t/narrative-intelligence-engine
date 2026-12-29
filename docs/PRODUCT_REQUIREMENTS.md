@@ -29,7 +29,7 @@
 ## 2. What these requirements change
 
 * ARCHITECTURE §2.9 already describes an Axum local API with a UI that is a client of it. This document makes that the **primary and only delivery surface** for end users. The setup screen and the settings panel are part of the first runnable program.
-* The composition root is `nie-app` (DEC-011, proposed). The browser step adds two crates: `nie-ollama` (finding Ollama and its models) and `nie-server` (the local web server, the embedded UI and the `nie` binary). `nie-app` gains a persisted **settings** model that both use.
+* The composition root is `nie-app` (DEC-011). The browser step adds two crates: `nie-ollama` (finding Ollama and its models) and `nie-server` (the local web server, the embedded UI and the `nie` binary). `nie-app` gains a persisted **settings** model that both use.
 * The contract's guarantees are unchanged and bind the UI too: the vault is read-only (R1), NIE's data lives outside every vault root (R2), nothing leaves the machine unless explicitly configured (ARCHITECTURE §9).
 * The **active model is stored and shown, but nothing in the engine uses it yet**: analysis features that call a model come later. Selecting a model now only records the choice.
 * **Long work runs in the backend, not in a request.** Ingesting a vault becomes a **job** that can be started, paused, resumed and stopped, and whose progress the page reads (UI-11 to UI-13). That needs cooperation points inside the scan and parse steps; see §3, *Jobs, control and locking*, and DEC-013.
