@@ -955,7 +955,8 @@ impl App {
     }
 
     /// Reject an entity candidate with a recorded judgement: the name
-    /// does not resurface under any kind.
+    /// does not resurface under that candidate's kind; another kind
+    /// may still queue (DEC-023, author's 2026-12-29 choice).
     pub fn reject_entity_candidate(
         &mut self,
         candidate: EntityCandidateId,

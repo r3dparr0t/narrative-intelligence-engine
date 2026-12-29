@@ -1,6 +1,7 @@
 //! Entity and relation candidate storage (DEC-023): the v4 → v5
 //! migration upgrades an existing database in place, mentions dedupe,
-//! and a rejected name does not resurface under another kind.
+//! and a rejected name does not resurface under the same kind, while
+//! another kind may still queue (DEC-023, author's 2026-12-29 choice).
 
 use nie_domain::{
     Block, BlockKind, BlockTree, CandidateDecision, DecodedSource, DocumentId, EntityId,
@@ -122,8 +123,9 @@ fn a_v4_database_upgrades_in_place_and_entity_candidates_work() {
     };
 
     // Propose, propose again (same mention: duplicate, no second
-    // candidate), reject, then re-propose under another kind: the
-    // rejected name suppresses it.
+    // candidate), reject as a character, then re-propose: the same
+    // kind stays suppressed, another kind queues and can be accepted,
+    // and the recorded rejection is preserved untouched.
     let counts = store
         .insert_entity_proposals(&[proposal(EntityKind::Character)], 300)
         .unwrap();
@@ -154,16 +156,44 @@ fn a_v4_database_upgrades_in_place_and_entity_candidates_work() {
             500,
         )
         .unwrap();
+    // Same kind: suppressed by the recorded rejection.
     let counts = store
-        .insert_entity_proposals(&[proposal(EntityKind::Person)], 600)
+        .insert_entity_proposals(&[proposal(EntityKind::Character)], 600)
         .unwrap();
     assert_eq!(counts.new_candidates, 0);
     assert_eq!(counts.suppressed, 1);
-    assert!(store
+    // Another kind: queues afresh.
+    let counts = store
+        .insert_entity_proposals(&[proposal(EntityKind::Person)], 700)
+        .unwrap();
+    assert_eq!(counts.new_candidates, 1);
+    assert_eq!(counts.suppressed, 0);
+    let pending = store
         .entity_candidates(Some(ReviewState::Unreviewed))
-        .unwrap()
-        .is_empty());
-    assert!(store.entities().unwrap().is_empty());
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].kind, EntityKind::Person);
+    // And it can be accepted; the character rejection stays recorded.
+    store
+        .judge_entity_candidate(
+            JudgementId::from_uuid(Uuid::from_u128(52)),
+            EntityId::from_uuid(Uuid::from_u128(53)),
+            pending[0].id,
+            CandidateDecision::Accept,
+            Some(EntityKind::Person),
+            "منوچهر",
+            None,
+            800,
+        )
+        .unwrap();
+    let entities = store.entities().unwrap();
+    assert_eq!(entities.len(), 1);
+    assert_eq!(entities[0].entity.kind(), EntityKind::Person);
+    let rejected = store
+        .entity_candidates(Some(ReviewState::Rejected))
+        .unwrap();
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].kind, EntityKind::Character);
 }
 
 #[test]

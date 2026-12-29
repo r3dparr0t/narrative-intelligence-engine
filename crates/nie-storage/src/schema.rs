@@ -224,8 +224,9 @@ CREATE INDEX story_membership_candidate_judgement_candidate
 /// Version 5. Entity and relation candidates (DEC-023): deterministic
 /// signals and a model propose, with exact evidence mentions; only a
 /// recorded human judgement creates an `entity` or `relation` row.
-/// The entity resurface key is (normalized_name, kind), with a rejected
-/// name suppressing every kind; the relation resurface key is the
+/// The entity resurface key is (normalized_name, kind), with a
+/// rejection suppressing that name under that kind only (DEC-023 as
+/// amended 2026-12-29); the relation resurface key is the
 /// normalized (subject, predicate, object) triple. Judgements are
 /// append-only, beside the earlier judgement tables in shape. Evidence
 /// spans are raw byte offsets into the named revision; the quoted text

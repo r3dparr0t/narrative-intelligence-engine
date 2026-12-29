@@ -5,8 +5,10 @@
 //! relation. Accepting creates the accepted record and the candidate
 //! judgement in one transaction, so an entity or relation created from a
 //! candidate always carries its named human decision. The entity
-//! resurface key is (normalized name, kind), and a rejected name
-//! suppresses every kind; the relation resurface key is the normalized
+//! resurface key is (normalized name, kind), and a rejection
+//! suppresses only that name under that kind (the author's
+//! 2026-12-29 choice, DEC-023); the relation resurface key is the
+//! normalized
 //! (subject, predicate, object) triple. Mentions accumulate on pending
 //! and accepted candidates — new evidence for an accepted entity needs
 //! no new judgement — but never on a rejected one. Judgements are
@@ -454,7 +456,8 @@ impl Store {
     ///
     /// Sameness is the (normalized name, kind) key: a known candidate
     /// gains the mention instead of duplicating. A name a human rejected
-    /// under any kind suppresses every later proposal for that name; a
+    /// under one kind suppresses later proposals of that name and kind
+    /// only — another kind queues afresh; a
     /// name already accepted under another kind absorbs the mention
     /// there; an `unknown` proposal is absorbed by a pending
     /// specific-kind candidate for the same name, so a wikilink and a
@@ -487,10 +490,9 @@ impl Store {
             }
             drop(statement);
 
-            if known
-                .iter()
-                .any(|(_, _, state)| *state == ReviewState::Rejected)
-            {
+            if known.iter().any(|(_, kind, state)| {
+                *kind == proposal.kind && *state == ReviewState::Rejected
+            }) {
                 counts.suppressed += 1;
                 continue;
             }
@@ -1525,8 +1527,9 @@ impl Store {
     /// new label gets an accepted candidate (source `split`, or a
     /// pending candidate of that name and kind adopted) with its own
     /// candidate judgement, so extraction later proposing the label
-    /// absorbs into the new entity instead of duplicating it. A
-    /// rejected name is never resurrected, and an already accepted
+    /// absorbs into the new entity instead of duplicating it. A name
+    /// rejected under the split kind is never resurrected, and an
+    /// already accepted
     /// label+kind is refused — merging is the way to join those.
     /// Moving no mention, or every mention the entity owns, is
     /// refused: the primary branch keeps at least one.
@@ -1599,19 +1602,21 @@ impl Store {
             ));
         }
 
-        // The new label must not resurrect a rejected name or
-        // duplicate an accepted entity.
+        // The new label must not resurrect a name rejected under
+        // this kind, or duplicate an accepted entity.
         let rejected: Option<i64> = tx
             .query_row(
                 "SELECT 1 FROM entity_candidate
-                 WHERE normalized_name = ?1 AND review_state = 'rejected'",
-                [normalized_name],
+                 WHERE normalized_name = ?1 AND kind = ?2
+                   AND review_state = 'rejected'",
+                params![normalized_name, kind.as_str()],
                 |row| row.get(0),
             )
             .optional()?;
         if rejected.is_some() {
             return Err(invalid(format!(
-                "the name {label} was rejected before; a split does not resurrect it"
+                "the name {label} was rejected as {} before; a split does not resurrect it",
+                kind.as_str()
             )));
         }
         let clash: Option<i64> = tx

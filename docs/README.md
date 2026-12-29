@@ -27,7 +27,7 @@ Canonical design documents live here, in git. The Dropbox folder `Narrative-Inte
 | `decisions/DEC-020.md` | Proposed: deterministic candidate generation in `nie-analysis`; `move_and_edit` from token similarity |
 | `decisions/DEC-021.md` | Proposed: story-aware search filtering — current members only, merge partners included, filter before the cap, hits annotated |
 | `decisions/DEC-022.md` | Proposed: story-membership candidates — deterministic signals, schema v4, pair resurface key, acceptance through the judgement gate |
-| `decisions/DEC-023.md` | Proposed: entity and relation candidates — deterministic signals and validated model proposals, schema v5, exact evidence, judgement-only acceptance |
+| `decisions/DEC-023.md` | Entity and relation candidates — deterministic signals and validated model proposals, schema v5, exact evidence, judgement-only acceptance (accepted; rejection kind-scoped) |
 | `decisions/DEC-024.md` | Proposed: motif candidates — phrase recurrence across documents, frontmatter and model proposals, schema v6, exact occurrences, judgement-only acceptance |
 | `decisions/DEC-025.md` | Proposed: semantic retrieval — separate embedding model, schema v7 chunk vectors, cosine search and hybrid reciprocal-rank fusion |
 | `decisions/DEC-026.md` | Proposed: scan preview — the ingest plan classified per path (new/changed/moved/unchanged/absent/unreadable), writing nothing |
