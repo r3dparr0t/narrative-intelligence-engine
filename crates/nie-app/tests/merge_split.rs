@@ -635,11 +635,11 @@ fn merged_relations_filter_together_and_unmerge_restores() {
     let unknown = RelationId::parse("00000000-0000-0000-0000-000000000099").unwrap();
     assert!(fx.ws.merge_relations(lives, unknown, &judgement()).is_err());
 
-    // The same fact under two wordings merges at the record level:
-    // filtering by either predicate covers both documents, but the
-    // predicate spellings do not become synonyms everywhere — دکتر's
-    // «ساکن است در» is a different pair and stays out of the
-    // «زندگی می‌کند در» filter.
+    // The same fact under two wordings merges, and the author chose
+    // predicate-level synonymy everywhere (DEC-032 amendment,
+    // 2026-12-29): filtering by either predicate covers both
+    // documents and دکتر's third relation under «ساکن است در» too,
+    // though it was never merged itself.
     let link = fx
         .ws
         .merge_relations(lives, resident, &judgement())
@@ -650,7 +650,7 @@ fn merged_relations_filter_together_and_unmerge_restores() {
         .is_err());
     assert_eq!(
         fx.relation_filter_paths("زندگی می‌کند در"),
-        vec!["a.md", "b.md"]
+        vec!["a.md", "b.md", "c.md"]
     );
     assert_eq!(
         fx.relation_filter_paths("ساکن است در"),
@@ -658,8 +658,8 @@ fn merged_relations_filter_together_and_unmerge_restores() {
     );
 
     // Annotation names the relation actually evidenced in the
-    // document, never its merge partner, and the filtered group
-    // sorts first.
+    // document, never its merge partner or a synonym's record, and
+    // the filtered group sorts first.
     let results = fx
         .ws
         .search_filtered_by(
@@ -674,6 +674,12 @@ fn merged_relations_filter_together_and_unmerge_restores() {
     assert_eq!(b.relations.len(), 1);
     assert_eq!(b.relations[0].relation_id, resident);
     assert_eq!(b.relations[0].subject, "آقای ایرج");
+    // The third relation, covered only through predicate synonymy,
+    // is annotated as itself.
+    let c = results.hits.iter().find(|hit| hit.path == "c.md").unwrap();
+    assert_eq!(c.relations.len(), 1);
+    assert_eq!(c.relations[0].subject, "دکتر");
+    assert_eq!(c.relations[0].predicate, "ساکن است در");
 
     // The dropdown values name the merged predicates together.
     let values = fx.ws.search_filter_values().unwrap();
@@ -725,7 +731,7 @@ fn merged_relations_filter_together_and_unmerge_restores() {
         .unwrap();
     assert_eq!(
         fx.relation_filter_paths("زندگی می‌کند در"),
-        vec!["a.md", "b.md"]
+        vec!["a.md", "b.md", "c.md"]
     );
 }
 

@@ -1315,8 +1315,8 @@ impl App {
     /// Merge two accepted relations by a recorded judgement
     /// (DEC-032): both records keep their triples and evidence; the
     /// relation-type search filter reads through the merged group.
-    /// Merge is at the record level — the predicates do not become
-    /// synonyms for other subject/object pairs.
+    /// The two predicates become synonyms everywhere for that
+    /// filter until unmerged (author's 2026-12-29 choice).
     pub fn merge_relations(
         &mut self,
         a: RelationId,

@@ -36,7 +36,7 @@ Canonical design documents live here, in git. The Dropbox folder `Narrative-Inte
 | `decisions/DEC-029.md` | Proposed: entity and motif merge/split — merge links read through transitively by search, split moves selected evidence by recorded assignment, split labels join the resurface rules, schema v9 |
 | `decisions/DEC-030.md` | Proposed: block-membership picker — whole note or one top-level block with kind, heading context and exact preview; duplicate member refused |
 | `decisions/DEC-031.md` | Source, relation-type, date and review-state search filters — top-level folder, accepted predicate, file modified time, judgement still owed (accepted) |
-| `decisions/DEC-032.md` | Proposed: relation merge and split — record-level merge read through transitively by the relation-type filter, split moves selected evidence by recorded assignment, split triples join the resurface rules, schema v10 |
+| `decisions/DEC-032.md` | Relation merge and split — predicate synonymy everywhere in the relation-type filter, split moves selected evidence by recorded assignment, split triples join the resurface rules, schema v10 (accepted) |
 | `reviews/` | Implementation reviews and their resolutions |
 | `SEARCH_DESIGN.md`, `ROADMAP.md` | Not yet in git. Copy them unchanged from the Dropbox folder |
 

@@ -268,20 +268,33 @@ fn motif_merge_closure(app: &App, motif: MotifId) -> Result<BTreeSet<MotifId>, A
     }
 }
 
-/// The relations a relation-type filter covers (DEC-032): every
-/// accepted relation carrying the predicate, plus everything joined
-/// to any of them by current merge links, transitively. Merge is at
-/// the record level, so a predicate spelling does not become a
-/// synonym for other subject/object pairs — only the merged
-/// records' documents join the filter.
-fn relation_merge_closure(
+/// The relations a relation-type filter covers (DEC-032 as amended
+/// 2026-12-29): predicate synonymy everywhere. A current merge link
+/// between relations carrying two predicates declares those
+/// predicates synonyms, transitively, so the filter covers every
+/// accepted relation carrying the chosen predicate or any synonym
+/// of it — including relations never merged themselves — plus
+/// everything joined to any of them by current merge links, whose
+/// predicates join the synonym set in turn. Unmerging removes the
+/// link and with it the synonymy it carried, unless another current
+/// link still joins the predicates. Returns the covered relation
+/// ids and the synonym predicate set. Annotation still names only
+/// the relation actually evidenced in a document.
+fn relation_synonym_closure(
     app: &App,
-    seeds: BTreeSet<RelationId>,
-) -> Result<BTreeSet<RelationId>, AppError> {
+    predicate: &str,
+) -> Result<(BTreeSet<RelationId>, BTreeSet<String>), AppError> {
+    let relations = app.store().relations()?;
     let links = app.store().relation_links(false)?;
-    let mut closure = seeds;
+    let mut predicates: BTreeSet<String> = [predicate.to_string()].into_iter().collect();
+    let mut closure: BTreeSet<RelationId> = BTreeSet::new();
     loop {
-        let before = closure.len();
+        let before = (closure.len(), predicates.len());
+        for record in &relations {
+            if predicates.contains(record.relation.predicate()) {
+                closure.insert(record.relation.id());
+            }
+        }
         for link in links
             .iter()
             .filter(|link| link.kind() == RelationLinkKind::Merge)
@@ -293,15 +306,20 @@ fn relation_merge_closure(
                 closure.insert(link.relation_a());
             }
         }
-        if closure.len() == before {
-            return Ok(closure);
+        for record in &relations {
+            if closure.contains(&record.relation.id()) {
+                predicates.insert(record.relation.predicate().to_string());
+            }
+        }
+        if (closure.len(), predicates.len()) == before {
+            return Ok((closure, predicates));
         }
     }
 }
 
 /// One relation-type dropdown value (DEC-032): an accepted
-/// predicate, and the other predicates merged with it through
-/// relation merge links, so the page can name them together
+/// predicate, and its synonym predicates through relation merge
+/// links, so the page can name them together
 /// («ساکن است در = زندگی می‌کند در») like merged entities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelationTypeGroup {
@@ -323,20 +341,11 @@ pub(crate) fn relation_type_groups(app: &App) -> Result<Vec<RelationTypeGroup>, 
     predicates.dedup();
     let mut groups = Vec::new();
     for predicate in predicates {
-        let seeds: BTreeSet<RelationId> = relations
-            .iter()
-            .filter(|record| record.relation.predicate() == predicate)
-            .map(|record| record.relation.id())
-            .collect();
-        let closure = relation_merge_closure(app, seeds)?;
-        let mut merged_with: Vec<String> = relations
-            .iter()
-            .filter(|record| closure.contains(&record.relation.id()))
-            .map(|record| record.relation.predicate().to_string())
+        let (_, synonyms) = relation_synonym_closure(app, &predicate)?;
+        let merged_with: Vec<String> = synonyms
+            .into_iter()
             .filter(|other| other != &predicate)
             .collect();
-        merged_with.sort();
-        merged_with.dedup();
         groups.push(RelationTypeGroup {
             predicate,
             merged_with,
@@ -422,8 +431,9 @@ pub struct SearchFilters {
     /// active vault, or `.` for notes at its root.
     pub source: Option<String>,
     /// Restrict to documents where an accepted relation with this
-    /// exact predicate — or a relation merged with one carrying it
-    /// (DEC-032) — is evidenced in the active revision (DEC-031).
+    /// predicate, a synonym of it through relation merge links, or
+    /// a relation merged with one carrying either (DEC-032) is
+    /// evidenced in the active revision (DEC-031).
     pub relation_type: Option<String>,
     /// Restrict to documents whose source file was last modified at
     /// or after this instant (Unix ms, DEC-031). A document with no
@@ -579,10 +589,11 @@ pub(crate) fn search_scope(
         if seeds.is_empty() {
             return Err(StoreError::UnknownRelationType(predicate.clone()).into());
         }
-        // Merged relations filter as one group (DEC-032), like
-        // merged entities; annotation still names the relation
-        // actually evidenced in the document.
-        let group = relation_merge_closure(app, seeds)?;
+        // Predicate synonymy everywhere (DEC-032 amendment): the
+        // filter covers every relation carrying this predicate or a
+        // synonym, merged or not; annotation still names the
+        // relation actually evidenced in the document.
+        let (group, _) = relation_synonym_closure(app, predicate)?;
         restrict(
             relation_presence
                 .iter()

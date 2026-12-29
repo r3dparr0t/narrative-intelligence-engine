@@ -659,9 +659,9 @@ pub enum RelationLinkKind {
     /// The two relations are one fact under variant subject,
     /// predicate or object wordings. Both ids, triples and evidence
     /// survive; reading (the relation-type search filter, DEC-031)
-    /// treats the merged group as one. Merge is at the record level:
-    /// it does not declare the two predicates synonyms for other
-    /// subject/object pairs.
+    /// treats the merged group as one, and the two predicates are
+    /// synonyms everywhere for that filter (DEC-032 amendment,
+    /// 2026-12-29) until the link is superseded by an unmerge.
     Merge,
     /// `relation_b` split off `relation_a`, which kept the original
     /// identity; selected evidence moved to the fresh record.
